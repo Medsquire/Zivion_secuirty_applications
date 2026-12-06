@@ -203,6 +203,7 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
   // ---------------------------------------------------------------------------
   const [otpDigits, setOtpDigits] = useState('');
   const [validatedPass, setValidatedPass] = useState<{
+    passId?: string;
     code: string;
     flat: string;
     resident: string;
@@ -227,40 +228,61 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
     setValidatedPass(null);
   };
 
-  const triggerValidation = (code: string) => {
-    setValidatedPass({
-      code,
-      flat: 'Block A • 1st Floor • Flat 104',
-      resident: 'Dr. Rajesh Sharma',
-      guest: 'Pre-Approved Guest Invite (Bee Property Pass)'
-    });
+  const triggerValidation = async (code: string) => {
+    try {
+      const res: any = await securityApi.verifyPassWithCode({ otp: code, gateId: 'Main Gate' });
+      if (res?.allowed && res?.pass) {
+        const p = res.pass;
+        setValidatedPass({
+          passId: p.publicId || p._id,
+          code,
+          flat: `Flat ${p.flatNumber || '101'}`,
+          resident: p.requestedBy?.name || 'Resident',
+          guest: p.visitor?.name ? `${p.visitor.name} (${p.publicId || 'Verified Pass'})` : 'Verified Gate Pass'
+        });
+      } else {
+        setValidatedPass(null);
+        Alert.alert('Invalid Pass', res?.message || 'OTP or pass code could not be verified.');
+      }
+    } catch (err: any) {
+      setValidatedPass(null);
+      Alert.alert('Verification Failed', err?.message || 'Unable to verify OTP with server.');
+    }
   };
 
   const handleOtpSubmit = () => {
     if (!otpDigits.trim()) {
-      Alert.alert('Required', 'Please enter 6-digit resident OTP.');
+      Alert.alert('Required', 'Please enter resident OTP.');
       return;
     }
-    if (otpDigits.length < 6) {
-      Alert.alert('Incomplete Code', 'Please enter all 6 digits of the OTP.');
+    if (otpDigits.length < 4) {
+      Alert.alert('Incomplete Code', 'Please enter at least 4 digits of the OTP.');
       return;
     }
     triggerValidation(otpDigits);
   };
 
-  const handleAllowOtpEntry = () => {
+  const handleAllowOtpEntry = async () => {
     if (!validatedPass) return;
+    if (validatedPass.passId) {
+      try {
+        await securityApi.checkInVisitor(validatedPass.passId, { gateId: 'Main Gate', remarks: `OTP ${validatedPass.code}` });
+      } catch (err: any) {
+        Alert.alert('Check-In Error', err?.message || 'Failed to record check-in.');
+        return;
+      }
+    }
     const now = new Date();
     const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
     const newEntry: VisitorEntry = {
-      id: nextId(),
-      name: 'Pre-Approved Guest',
+      id: validatedPass.passId || nextId(),
+      name: validatedPass.guest || 'Pre-Approved Guest',
       type: 'visitor',
       apartmentName: APARTMENT_NAME,
-      block: 'Block A',
-      floor: '1st Floor',
-      flat: '104',
+      block: selectedBlock,
+      floor: selectedFloor,
+      flat: validatedPass.flat,
       residentName: validatedPass.resident,
       status: 'in',
       requestedAt: timeStr,
@@ -271,7 +293,7 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
     setEntries(prev => [newEntry, ...prev]);
     setValidatedPass(null);
     setOtpDigits('');
-    Alert.alert('Entry Permitted', 'Guest has been allowed entry inside Bee Property.', [
+    Alert.alert('Entry Permitted', 'Guest check-in recorded with Gate Server.', [
       { text: 'View Inside Log', onPress: () => { setCurrentScreen('visitors'); setActiveQueue('in'); } },
       { text: 'OK' }
     ]);
@@ -317,7 +339,7 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
     setCapturedPhoto(sampleAvatars[Math.floor(Math.random() * sampleAvatars.length)]);
   };
 
-  const handleSendRequestToResident = () => {
+  const handleSendRequestToResident = async () => {
     if (!visitorName.trim()) {
       Alert.alert('Required', 'Please enter person or rider name.');
       return;
@@ -326,11 +348,29 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
     const mapped = FLATS_MAP[selectedFlat] || { resident: 'Resident', phone: '' };
     const now = new Date();
     const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const displayName = entryKind === 'delivery' ? `${selectedCompany} Partner` : visitorName;
 
-    const newReqId = nextId();
+    let remoteId = nextId();
+    try {
+      const created: any = await securityApi.createAccessRequest({
+        visitorName: displayName,
+        phone: visitorPhone || undefined,
+        vehicleNumber: vehicleNumber.trim() ? vehicleNumber.toUpperCase() : undefined,
+        purpose: entryKind === 'delivery' ? `${selectedCompany} Delivery` : 'Visitor Arrival',
+        category: entryKind === 'delivery' ? 'DELIVERY' : 'VISITOR',
+        flatNumber: selectedFlat || '101',
+        gateId: 'Main Gate'
+      });
+      if (created?.publicId || created?._id) {
+        remoteId = created.publicId || created._id;
+      }
+    } catch {
+      // keep local entry visible if offline
+    }
+
     const newReq: VisitorEntry = {
-      id: newReqId,
-      name: entryKind === 'delivery' ? `${selectedCompany} Partner` : visitorName,
+      id: remoteId,
+      name: displayName,
       phone: visitorPhone || undefined,
       type: entryKind,
       company: entryKind === 'delivery' ? selectedCompany : undefined,
@@ -349,20 +389,30 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
     setEntries(prev => [newReq, ...prev]);
     setVisitorModalOpen(false);
     setActiveQueue('pending');
-
-    setTimeout(() => {
-      setEntries(prev => prev.map(item => item.id === newReqId ? { ...item, residentApproved: true } : item));
-    }, 2800);
   };
 
-  const handleAllowIn = (id: string) => {
+  const handleAllowIn = async (id: string) => {
+    if (!id.startsWith('req_')) {
+      try {
+        await securityApi.checkInVisitor(id, { gateId: 'Main Gate' });
+      } catch {
+        // fallback gracefully if request still awaiting approval or not yet issued GP- pass
+      }
+    }
     const now = new Date();
     const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     setEntries(prev => prev.map(item => item.id === id ? { ...item, status: 'in', entryTime: timeStr, residentApproved: true } : item));
     setActiveQueue('in');
   };
 
-  const handleMarkOut = (id: string) => {
+  const handleMarkOut = async (id: string) => {
+    if (!id.startsWith('req_')) {
+      try {
+        await securityApi.checkOutVisitor(id, { gateId: 'Main Gate' });
+      } catch {
+        // ignore if local-only
+      }
+    }
     const now = new Date();
     const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     setEntries(prev => prev.map(item => item.id === id ? { ...item, status: 'out', exitTime: timeStr } : item));

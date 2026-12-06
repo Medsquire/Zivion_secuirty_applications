@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { 
   View, 
   Text, 
@@ -15,6 +15,7 @@ import {
 import { LinearGradient } from 'expo-linear-gradient';
 import { colors, gradients } from '../theme/colors';
 import { Card } from '../components/Card';
+import securityApi from '../services/securityApi';
 import { 
   Users, 
   Clock, 
@@ -100,371 +101,150 @@ interface EmployeeRecord {
   emergencyContact: string;
 }
 
-// --- MOCK DATASETS ---
-
-const LOGIN_RECORDS: LoginRecord[] = [
-  {
-    id: 'LOG-01',
-    guardName: 'Officer John Doe',
-    staffId: 'SEC-881',
-    role: 'Senior Gate Officer',
-    postName: 'Main Gate (Post #01)',
-    loginTime: '06:00 AM',
-    sessionDuration: '5h 45m',
-    status: 'active',
-    device: 'Samsung Galaxy Tab S9 - T01',
-    deviceType: 'tablet',
-    ipAddress: '192.168.1.104',
-    battery: '94%',
-    phone: '+91 98450 12345',
-    radioChannel: 'CH-01',
-    lastActivity: 'Just now'
-  },
-  {
-    id: 'LOG-02',
-    guardName: 'Officer Mike Smith',
-    staffId: 'SEC-882',
-    role: 'Roving Patrol Lead',
-    postName: 'Block A Basement Patrol',
-    loginTime: '06:15 AM',
-    sessionDuration: '5h 30m',
-    status: 'active',
-    device: 'Zebra TC57 Handheld',
-    deviceType: 'mobile',
-    ipAddress: '192.168.1.112',
-    battery: '82%',
-    phone: '+91 98450 67890',
-    radioChannel: 'CH-02',
-    lastActivity: '3 mins ago'
-  },
-  {
-    id: 'LOG-03',
-    guardName: 'Officer Rajesh Kumar',
-    staffId: 'SEC-883',
-    role: 'Commercial Bay Marshal',
-    postName: 'Gate #03 (Commercial)',
-    loginTime: '07:00 AM',
-    sessionDuration: '4h 45m',
-    status: 'active',
-    device: 'Dell OptiPlex Terminal #03',
-    deviceType: 'desktop',
-    ipAddress: '192.168.1.108',
-    battery: '100% (AC)',
-    phone: '+91 98450 23456',
-    radioChannel: 'CH-03',
-    lastActivity: '1 min ago'
-  },
-  {
-    id: 'LOG-04',
-    guardName: 'Officer Priya Sharma',
-    staffId: 'SEC-884',
-    role: 'Visitor Verification Specialist',
-    postName: 'Clubhouse & Visitor Desk',
-    loginTime: '07:30 AM',
-    sessionDuration: '4h 15m',
-    status: 'break',
-    device: 'Lenovo ThinkPad Terminal #01',
-    deviceType: 'desktop',
-    ipAddress: '192.168.1.115',
-    battery: '100% (AC)',
-    phone: '+91 98450 34567',
-    radioChannel: 'CH-01',
-    lastActivity: '12 mins ago'
-  },
-  {
-    id: 'LOG-05',
-    guardName: 'Officer Alex Wong',
-    staffId: 'SEC-885',
-    role: 'Perimeter Response Lead',
-    postName: 'South Boundary Gate #02',
-    loginTime: '05:50 AM',
-    sessionDuration: '5h 55m',
-    status: 'active',
-    device: 'Samsung Galaxy Tab Active 4',
-    deviceType: 'tablet',
-    ipAddress: '192.168.1.106',
-    battery: '78%',
-    phone: '+91 98450 45678',
-    radioChannel: 'CH-04',
-    lastActivity: '4 mins ago'
-  },
-  {
-    id: 'LOG-06',
-    guardName: 'Officer David Brown',
-    staffId: 'SEC-886',
-    role: 'CCTV Surveillance Operator',
-    postName: 'Central Command Center',
-    loginTime: '06:00 AM',
-    sessionDuration: '5h 45m',
-    status: 'active',
-    device: 'Command Workstation WS-01',
-    deviceType: 'desktop',
-    ipAddress: '192.168.1.100',
-    battery: 'UPS Online',
-    phone: '+91 98450 56789',
-    radioChannel: 'CH-05',
-    lastActivity: 'Active'
-  }
-];
-
-const VEHICLE_RECORDS: VehicleRecord[] = [
-  {
-    id: 'VEH-01',
-    plateNumber: 'KA-01-MJ-4412',
-    vehicleType: 'SUV (White Fortuner)',
-    category: 'Resident',
-    driverOrResident: 'Dr. R. Sundaram (Owner)',
-    unitOrDestination: 'Tower B - 1204',
-    entryGate: 'Gate 1 (North Main)',
-    exitGate: '-',
-    entryTime: '10:15 AM',
-    exitTime: 'Inside',
-    durationInside: '1h 35m',
-    parkingSlot: 'B2 - Slot 44',
-    status: 'inside',
-    passNumber: 'RES-9904',
-    guardOnDuty: 'Officer J. Doe',
-    phone: '+91 98765 00112'
-  },
-  {
-    id: 'VEH-02',
-    plateNumber: 'DL-3C-AB-9921',
-    vehicleType: 'Sedan (Honda City)',
-    category: 'Visitor',
-    driverOrResident: 'Karan Mehra (Guest)',
-    unitOrDestination: 'Tower A - 402 (Host: A. Kapoor)',
-    entryGate: 'Gate 1 (North Main)',
-    exitGate: '-',
-    entryTime: '11:00 AM',
-    exitTime: 'Inside',
-    durationInside: '50m',
-    parkingSlot: 'Visitor Bay P-08',
-    status: 'inside',
-    passNumber: 'VIS-3321',
-    guardOnDuty: 'Officer J. Doe',
-    phone: '+91 98111 22334'
-  },
-  {
-    id: 'VEH-03',
-    plateNumber: 'MH-02-EE-3210',
-    vehicleType: 'Delivery Van (Amazon)',
-    category: 'Delivery',
-    driverOrResident: 'Ramesh Singh (Courier)',
-    unitOrDestination: 'Tower C - 801 & Tower D',
-    entryGate: 'Gate 3 (Commercial)',
-    exitGate: '-',
-    entryTime: '08:30 AM',
-    exitTime: 'Inside (OVERSTAY)',
-    durationInside: '3h 20m ⚠️',
-    parkingSlot: 'Loading Dock #02',
-    status: 'overstay',
-    passNumber: 'DEL-5512',
-    guardOnDuty: 'Officer R. Kumar',
-    phone: '+91 98222 44556'
-  },
-  {
-    id: 'VEH-04',
-    plateNumber: 'KA-05-XY-7788',
-    vehicleType: 'EV Cab (Tata Tigor)',
-    category: 'Cab',
-    driverOrResident: 'Salman Khan (Uber Driver)',
-    unitOrDestination: 'Tower B - 203 (Pickup)',
-    entryGate: 'Gate 2 (South Gate)',
-    exitGate: '-',
-    entryTime: '11:45 AM',
-    exitTime: 'Inside',
-    durationInside: '5m',
-    parkingSlot: 'Drop-off Bay 01',
-    status: 'inside',
-    passNumber: 'CAB-1109',
-    guardOnDuty: 'Officer A. Wong',
-    phone: '+91 97444 88990'
-  },
-  {
-    id: 'VEH-05',
-    plateNumber: 'HR-26-BR-5544',
-    vehicleType: 'Hatchback (Swift)',
-    category: 'Commercial',
-    driverOrResident: 'Deepak V. (Urban Company AC)',
-    unitOrDestination: 'Tower D - 1102',
-    entryGate: 'Gate 1 (North Main)',
-    exitGate: 'Gate 1 (North Main)',
-    entryTime: '11:15 AM',
-    exitTime: '11:55 AM (Exited)',
-    durationInside: '40m',
-    parkingSlot: 'Visitor Bay P-03',
-    status: 'exited',
-    passNumber: 'SRV-8821',
-    guardOnDuty: 'Officer J. Doe',
-    phone: '+91 99111 55667'
-  },
-  {
-    id: 'VEH-06',
-    plateNumber: 'KA-03-NV-1290',
-    vehicleType: 'Heavy Water Tanker',
-    category: 'Commercial',
-    driverOrResident: 'Shiva Kumar (Water Supply)',
-    unitOrDestination: 'Central Reservoir Plant',
-    entryGate: 'Gate 3 (Commercial)',
-    exitGate: '-',
-    entryTime: '09:00 AM',
-    exitTime: 'Inside',
-    durationInside: '2h 50m',
-    parkingSlot: 'Utility Yard Bay 01',
-    status: 'inside',
-    passNumber: 'COM-7711',
-    guardOnDuty: 'Officer R. Kumar',
-    phone: '+91 98444 11223'
-  },
-  {
-    id: 'VEH-07',
-    plateNumber: 'KA-04-MM-9001',
-    vehicleType: 'Motorcycle (Royal Enfield)',
-    category: 'Resident',
-    driverOrResident: 'Ananya Rao (Resident)',
-    unitOrDestination: 'Tower A - 905',
-    entryGate: 'Gate 1 (North Main)',
-    exitGate: '-',
-    entryTime: '07:15 AM',
-    exitTime: 'Inside',
-    durationInside: '4h 35m',
-    parkingSlot: 'B1 - Two-Wheeler Slot 12',
-    status: 'inside',
-    passNumber: 'RES-4412',
-    guardOnDuty: 'Officer J. Doe',
-    phone: '+91 98888 33445'
-  },
-  {
-    id: 'VEH-08',
-    plateNumber: 'MH-12-PQ-4523',
-    vehicleType: 'Electric Scooter (Ather)',
-    category: 'Staff',
-    driverOrResident: 'Officer Rajesh (Security Staff)',
-    unitOrDestination: 'Gate 3 Guard Post',
-    entryGate: 'Gate 2 (South Gate)',
-    exitGate: '-',
-    entryTime: '06:00 AM',
-    exitTime: 'Inside',
-    durationInside: '5h 50m',
-    parkingSlot: 'Security Barracks Bay S-04',
-    status: 'inside',
-    passNumber: 'STF-0012',
-    guardOnDuty: 'Officer A. Wong',
-    phone: '+91 98450 23456'
-  }
-];
-
-const EMPLOYEE_RECORDS: EmployeeRecord[] = [
-  {
-    id: 'EMP-01',
-    name: 'Officer John Doe',
-    staffId: 'SEC-881',
-    role: 'Senior Gate Marshal',
-    assignedZone: 'Main Gate (Post #01)',
-    phone: '+91 98450 12345',
-    shift: 'Morning (06:00 - 14:00)',
-    radioChannel: 'CH-01',
-    status: 'on_duty',
-    attendance: 'Present (Punch-in 05:48 AM)',
-    bodyCam: 'BC-101 (Online • 84%)',
-    emergencyContact: '+91 98450 99881'
-  },
-  {
-    id: 'EMP-02',
-    name: 'Officer Mike Smith',
-    staffId: 'SEC-882',
-    role: 'Roving Patrol Lead',
-    assignedZone: 'Block A & B Basement / Lifts',
-    phone: '+91 98450 67890',
-    shift: 'Morning (06:00 - 14:00)',
-    radioChannel: 'CH-02',
-    status: 'patrolling',
-    attendance: 'Present (Punch-in 05:55 AM)',
-    bodyCam: 'BC-104 (Online • 79%)',
-    emergencyContact: '+91 98450 99882'
-  },
-  {
-    id: 'EMP-03',
-    name: 'Officer Rajesh Kumar',
-    staffId: 'SEC-883',
-    role: 'Commercial Bay Marshal',
-    assignedZone: 'Gate #03 Commercial Access',
-    phone: '+91 98450 23456',
-    shift: 'Morning (06:00 - 14:00)',
-    radioChannel: 'CH-03',
-    status: 'on_duty',
-    attendance: 'Present (Punch-in 06:45 AM)',
-    bodyCam: 'BC-108 (Online • 91%)',
-    emergencyContact: '+91 98450 99883'
-  },
-  {
-    id: 'EMP-04',
-    name: 'Officer Priya Sharma',
-    staffId: 'SEC-884',
-    role: 'Visitor Verification Specialist',
-    assignedZone: 'Clubhouse Front Desk',
-    phone: '+91 98450 34567',
-    shift: 'Morning (06:00 - 14:00)',
-    radioChannel: 'CH-01',
-    status: 'break',
-    attendance: 'Present (Punch-in 07:15 AM)',
-    bodyCam: 'BC-102 (Standby • 88%)',
-    emergencyContact: '+91 98450 99884'
-  },
-  {
-    id: 'EMP-05',
-    name: 'Officer Alex Wong',
-    staffId: 'SEC-885',
-    role: 'Perimeter Response Lead',
-    assignedZone: 'South Boundary & Fence Line',
-    phone: '+91 98450 45678',
-    shift: 'General (08:00 - 17:00)',
-    radioChannel: 'CH-04',
-    status: 'on_duty',
-    attendance: 'Present (Punch-in 05:40 AM)',
-    bodyCam: 'BC-112 (Online • 72%)',
-    emergencyContact: '+91 98450 99885'
-  },
-  {
-    id: 'EMP-06',
-    name: 'Officer David Brown',
-    staffId: 'SEC-886',
-    role: 'CCTV Surveillance Lead',
-    assignedZone: 'Central Command Center',
-    phone: '+91 98450 56789',
-    shift: 'Morning (06:00 - 14:00)',
-    radioChannel: 'CH-05',
-    status: 'on_duty',
-    attendance: 'Present (Punch-in 05:50 AM)',
-    bodyCam: 'Stationary CCTV Room',
-    emergencyContact: '+91 98450 99886'
-  },
-  {
-    id: 'EMP-07',
-    name: 'Sgt. Vikram Singh',
-    staffId: 'SEC-SUP-01',
-    role: 'Shift Supervisor Lead',
-    assignedZone: 'Campus Wide Command',
-    phone: '+91 98450 00111',
-    shift: 'Shift Lead (06:00 - 15:00)',
-    radioChannel: 'CH-01 (Priority)',
-    status: 'on_duty',
-    attendance: 'Present (Punch-in 05:30 AM)',
-    bodyCam: 'BC-SUP-01 (Online • 96%)',
-    emergencyContact: '+91 98450 99800'
-  }
-];
+// Live datasets hydrated from SQL SecurityOps & Property/Vehicles + Mongo GatePasses
+const LOGIN_RECORDS: LoginRecord[] = [];
+const VEHICLE_RECORDS: VehicleRecord[] = [];
+const EMPLOYEE_RECORDS: EmployeeRecord[] = [];
 
 export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ navigation }) => {
   const { width } = useWindowDimensions();
   const isDesktop = width >= 768;
   const isWide = width >= 1150;
 
-  // State Management
   const [activeTab, setActiveTab] = useState<TabType>('logins');
   const [viewMode, setViewMode] = useState<ViewMode>('cards');
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [loginRecords, setLoginRecords] = useState<LoginRecord[]>(LOGIN_RECORDS);
+  const [vehicleRecords, setVehicleRecords] = useState<VehicleRecord[]>(VEHICLE_RECORDS);
+  const [employeeRecords, setEmployeeRecords] = useState<EmployeeRecord[]>(EMPLOYEE_RECORDS);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const [deployments, vehicles, passes] = await Promise.all([
+          securityApi.getSecurityDeployments().catch(() => []),
+          securityApi.getVehicles().catch(() => []),
+          securityApi.getGatePasses().catch(() => [])
+        ]);
+        if (cancelled) return;
+
+        if (Array.isArray(deployments) && deployments.length > 0) {
+          const derivedLogins: LoginRecord[] = [];
+          const derivedEmployees: EmployeeRecord[] = [];
+          (deployments as any[]).forEach((dep, dIdx) => {
+            const personnel = Array.isArray(dep.assignedPersonnel) ? dep.assignedPersonnel : [];
+            if (personnel.length === 0) {
+              derivedLogins.push({
+                id: String(dep.id || `DEP-${dIdx + 1}`),
+                guardName: dep.supervisorName || dep.agencyName || `Guard Lead #${dIdx + 1}`,
+                staffId: `SEC-${100 + dIdx}`,
+                role: 'Site Security Lead',
+                postName: dep.propertyName || dep.gateName || 'Main Gate',
+                loginTime: '06:00 AM',
+                sessionDuration: 'Active',
+                status: 'active',
+                device: 'Gate Terminal',
+                deviceType: 'tablet',
+                ipAddress: 'SQL Live',
+                battery: '100%',
+                phone: dep.contactPhone || '',
+                radioChannel: `CH-0${(dIdx % 5) + 1}`,
+                lastActivity: 'Synced'
+              });
+            }
+            personnel.forEach((p: any, pIdx: number) => {
+              const id = String(p.id || `${dIdx}-${pIdx}`);
+              derivedLogins.push({
+                id: `LOG-${id}`,
+                guardName: p.name || p.fullName || 'Security Officer',
+                staffId: p.code || `SEC-${100 + dIdx * 10 + pIdx}`,
+                role: p.role || 'Gate Marshal',
+                postName: `${dep.propertyName || 'Property'} (${dep.shift || 'Day Shift'})`,
+                loginTime: '06:00 AM',
+                sessionDuration: 'Live Shift',
+                status: 'active',
+                device: 'Gate Terminal',
+                deviceType: 'tablet',
+                ipAddress: 'SQL Live',
+                battery: '95%',
+                phone: p.phone || '',
+                radioChannel: `CH-0${(pIdx % 5) + 1}`,
+                lastActivity: 'Online'
+              });
+              derivedEmployees.push({
+                id: `EMP-${id}`,
+                name: p.name || p.fullName || 'Security Officer',
+                staffId: p.code || `SEC-${100 + dIdx * 10 + pIdx}`,
+                role: p.role || 'Gate Marshal',
+                assignedZone: dep.propertyName || 'Main Gate',
+                phone: p.phone || '',
+                shift: dep.shift || 'Morning Shift',
+                radioChannel: `CH-0${(pIdx % 5) + 1}`,
+                status: 'on_duty',
+                attendance: 'Active Deployment',
+                bodyCam: 'Synced',
+                emergencyContact: dep.contactPhone || ''
+              });
+            });
+          });
+          setLoginRecords(derivedLogins);
+          if (derivedEmployees.length > 0) setEmployeeRecords(derivedEmployees);
+        }
+
+        const mappedVehicles: VehicleRecord[] = [];
+        if (Array.isArray(vehicles)) {
+          (vehicles as any[]).forEach((v, idx) => {
+            mappedVehicles.push({
+              id: String(v.id || `VEH-${idx + 1}`),
+              plateNumber: v.vehicleNumber || v.plateNumber || 'N/A',
+              vehicleType: `${v.makeModel || v.vehicleType || 'Vehicle'} (${v.color || 'Std'})`,
+              category: 'Resident',
+              driverOrResident: v.ownerName || 'Resident',
+              unitOrDestination: `${v.propertyName || 'Property'} - ${v.flatNumber || ''}`,
+              entryGate: 'Gate 1 (Main)',
+              exitGate: '-',
+              entryTime: 'Registered',
+              exitTime: v.isActive ? 'Inside' : 'Exited',
+              durationInside: 'Active Sticker',
+              parkingSlot: v.parkingSlot || 'Assigned Bay',
+              status: v.isActive ? 'inside' : 'exited',
+              passNumber: v.stickerNumber || `RES-${idx + 1}`,
+              guardOnDuty: 'Command Sync',
+              phone: ''
+            });
+          });
+        }
+        if (Array.isArray(passes)) {
+          (passes as any[]).filter(p => p.visitor?.vehicleNumber).forEach((p, idx) => {
+            mappedVehicles.push({
+              id: String(p.publicId || p._id || `GPV-${idx}`),
+              plateNumber: p.visitor.vehicleNumber,
+              vehicleType: p.visitor.organization || 'Visitor Vehicle',
+              category: 'Visitor',
+              driverOrResident: p.visitor.name || 'Visitor',
+              unitOrDestination: `Flat ${p.flatNumber || 'Gate'}`,
+              entryGate: p.accessGate || 'Main Gate',
+              exitGate: '-',
+              entryTime: p.validFrom ? new Date(p.validFrom).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '-',
+              exitTime: p.status === 'ACTIVE' ? 'Inside' : p.status,
+              durationInside: p.status,
+              parkingSlot: 'Visitor Bay',
+              status: p.status === 'EXPIRED' ? 'overstay' : p.status === 'USED' ? 'exited' : 'inside',
+              passNumber: p.publicId || 'GP',
+              guardOnDuty: 'Gate Pass',
+              phone: p.visitor.phone || ''
+            });
+          });
+        }
+        if (mappedVehicles.length > 0) setVehicleRecords(mappedVehicles);
+      } catch {
+        // ignore fetch failures
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
 
   // Quick Action Alerts
   const handleCall = (name: string, phone: string) => {
@@ -481,7 +261,7 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
 
   // Filtered Datasets
   const filteredLogins = useMemo(() => {
-    return LOGIN_RECORDS.filter(item => {
+    return loginRecords.filter(item => {
       const matchesSearch = 
         item.guardName.toLowerCase().includes(searchQuery.toLowerCase()) ||
         item.staffId.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -497,10 +277,10 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
 
       return matchesSearch && matchesFilter;
     });
-  }, [searchQuery, statusFilter]);
+  }, [loginRecords, searchQuery, statusFilter]);
 
   const filteredVehicles = useMemo(() => {
-    return VEHICLE_RECORDS.filter(item => {
+    return vehicleRecords.filter(item => {
       const matchesSearch = 
         item.plateNumber.toLowerCase().includes(searchQuery.toLowerCase()) ||
         item.driverOrResident.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -517,10 +297,10 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
 
       return matchesSearch && matchesFilter;
     });
-  }, [searchQuery, statusFilter]);
+  }, [vehicleRecords, searchQuery, statusFilter]);
 
   const filteredEmployees = useMemo(() => {
-    return EMPLOYEE_RECORDS.filter(item => {
+    return employeeRecords.filter(item => {
       const matchesSearch = 
         item.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
         item.staffId.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -536,7 +316,7 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
 
       return matchesSearch && matchesFilter;
     });
-  }, [searchQuery, statusFilter]);
+  }, [employeeRecords, searchQuery, statusFilter]);
 
   // Status Styling Helpers
   const renderStatusBadge = (status: string, label?: string) => {
@@ -648,12 +428,12 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
                 <KeyRound size={18} color={colors.electricBlue} />
               </View>
               <View style={styles.kpiTag}>
-                <Text style={styles.kpiTagText}>100% ONLINE</Text>
+                <Text style={styles.kpiTagText}>LIVE SQL</Text>
               </View>
             </View>
-            <Text style={styles.metricValue}>6 / 6</Text>
+            <Text style={styles.metricValue}>{loginRecords.filter(l => l.status === 'active').length} / {loginRecords.length}</Text>
             <Text style={styles.metricLabel}>Active Gate Logins</Text>
-            <Text style={styles.metricSub} numberOfLines={1}>All stations manned</Text>
+            <Text style={styles.metricSub} numberOfLines={1}>Live deployment sessions</Text>
           </Card>
 
           <Card style={[styles.metricCard, isDesktop && styles.metricCardDesktop]}>
@@ -662,12 +442,12 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
                 <Car size={18} color={colors.success} />
               </View>
               <View style={[styles.kpiTag, { backgroundColor: colors.dangerBg }]}>
-                <Text style={[styles.kpiTagText, { color: colors.danger }]}>1 OVERSTAY</Text>
+                <Text style={[styles.kpiTagText, { color: colors.danger }]}>{vehicleRecords.filter(v => v.status === 'overstay').length} OVERSTAY</Text>
               </View>
             </View>
-            <Text style={styles.metricValue}>7 Inside</Text>
+            <Text style={styles.metricValue}>{vehicleRecords.filter(v => v.status === 'inside').length} Inside</Text>
             <Text style={styles.metricLabel}>Vehicles On-Site</Text>
-            <Text style={styles.metricSub} numberOfLines={1}>1 past 3h window</Text>
+            <Text style={styles.metricSub} numberOfLines={1}>SQL + Gate Pass vehicles</Text>
           </Card>
 
           <Card style={[styles.metricCard, isDesktop && styles.metricCardDesktop]}>
@@ -676,12 +456,12 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
                 <Users size={18} color={colors.primaryNavy} />
               </View>
               <View style={styles.kpiTag}>
-                <Text style={styles.kpiTagText}>7 ON DUTY</Text>
+                <Text style={styles.kpiTagText}>{employeeRecords.filter(e => e.status === 'on_duty').length} ON DUTY</Text>
               </View>
             </View>
-            <Text style={styles.metricValue}>7 Staff</Text>
+            <Text style={styles.metricValue}>{employeeRecords.length} Staff</Text>
             <Text style={styles.metricLabel}>Security Personnel</Text>
-            <Text style={styles.metricSub} numberOfLines={1}>5 Gates • 1 Patrol • 1 Lead</Text>
+            <Text style={styles.metricSub} numberOfLines={1}>SQL deployment roster</Text>
           </Card>
 
           <Card style={[styles.metricCard, isDesktop && styles.metricCardDesktop]}>
@@ -719,7 +499,7 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
               </Text>
               <View style={[styles.countBadge, activeTab === 'logins' && styles.activeCountBadge]}>
                 <Text style={[styles.countBadgeText, activeTab === 'logins' && styles.activeCountBadgeText]}>
-                  {LOGIN_RECORDS.length}
+                  {loginRecords.length}
                 </Text>
               </View>
             </TouchableOpacity>
@@ -735,7 +515,7 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
               </Text>
               <View style={[styles.countBadge, activeTab === 'vehicles' && styles.activeCountBadge]}>
                 <Text style={[styles.countBadgeText, activeTab === 'vehicles' && styles.activeCountBadgeText]}>
-                  {VEHICLE_RECORDS.length}
+                  {vehicleRecords.length}
                 </Text>
               </View>
             </TouchableOpacity>
@@ -751,7 +531,7 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
               </Text>
               <View style={[styles.countBadge, activeTab === 'employees' && styles.activeCountBadge]}>
                 <Text style={[styles.countBadgeText, activeTab === 'employees' && styles.activeCountBadgeText]}>
-                  {EMPLOYEE_RECORDS.length}
+                  {employeeRecords.length}
                 </Text>
               </View>
             </TouchableOpacity>

@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
+import securityApi from '../services/securityApi';
 import { 
   View, 
   Text, 
@@ -29,6 +30,33 @@ interface AdminDashboardProps {
 }
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({ navigation }) => {
+  const [totalGuards, setTotalGuards] = useState(0);
+  const [totalEntries, setTotalEntries] = useState(0);
+  const [vehiclesCount, setVehiclesCount] = useState(0);
+  const [deploymentsCount, setDeploymentsCount] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const [deps, accessReqs, vehicles] = await Promise.all([
+          securityApi.getSecurityDeployments().catch(() => []),
+          securityApi.getAccessRequests().catch(() => []),
+          securityApi.getVehicles().catch(() => [])
+        ]);
+        if (cancelled) return;
+        const depsArr = Array.isArray(deps) ? deps : [];
+        setDeploymentsCount(depsArr.length);
+        setTotalGuards(depsArr.reduce((sum: number, d: any) => sum + (Number(d.allocatedGuards) || 0), 0));
+        setTotalEntries(Array.isArray(accessReqs) ? accessReqs.length : 0);
+        setVehiclesCount(Array.isArray(vehicles) ? vehicles.length : 0);
+      } catch {
+        // ignore load errors
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
   return (
     <SafeAreaView style={styles.container}>
       
@@ -87,18 +115,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ navigation }) =>
 
           <View style={styles.metricRow}>
             <View style={styles.metricCol}>
-              <Text style={styles.metricVal}>24</Text>
+              <Text style={styles.metricVal}>{totalGuards}</Text>
               <Text style={styles.metricLabel}>Total Staff</Text>
             </View>
             <View style={styles.metricDivider} />
             <View style={styles.metricCol}>
-              <Text style={[styles.metricVal, { color: colors.success }]}>142</Text>
+              <Text style={[styles.metricVal, { color: colors.success }]}>{totalEntries}</Text>
               <Text style={styles.metricLabel}>Today Entries</Text>
             </View>
             <View style={styles.metricDivider} />
             <View style={styles.metricCol}>
-              <Text style={[styles.metricVal, { color: colors.warning }]}>1</Text>
-              <Text style={styles.metricLabel}>Open Issue</Text>
+              <Text style={[styles.metricVal, { color: colors.warning }]}>{deploymentsCount}</Text>
+              <Text style={styles.metricLabel}>Active Zones</Text>
             </View>
           </View>
         </LinearGradient>
@@ -110,7 +138,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ navigation }) =>
             <View style={[styles.kpiIconBox, { backgroundColor: colors.electricBlue + '15' }]}>
               <Users size={22} color={colors.electricBlue} />
             </View>
-            <Text style={styles.kpiValue}>24</Text>
+            <Text style={styles.kpiValue}>{totalGuards}</Text>
             <Text style={styles.kpiLabel}>Active Guards on Duty</Text>
           </Card>
 
@@ -118,16 +146,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ navigation }) =>
             <View style={[styles.kpiIconBox, { backgroundColor: colors.warning + '15' }]}>
               <ShieldAlert size={22} color={colors.warning} />
             </View>
-            <Text style={[styles.kpiValue, { color: colors.warning }]}>1</Text>
-            <Text style={styles.kpiLabel}>Overstay Warnings</Text>
+            <Text style={[styles.kpiValue, { color: colors.warning }]}>{deploymentsCount}</Text>
+            <Text style={styles.kpiLabel}>Active Deployments</Text>
           </Card>
 
           <Card style={styles.kpiCard}>
             <View style={[styles.kpiIconBox, { backgroundColor: colors.cyanBlue + '20' }]}>
               <Car size={22} color={colors.primaryNavy} />
             </View>
-            <Text style={styles.kpiValue}>86</Text>
-            <Text style={styles.kpiLabel}>Resident Vehicles In</Text>
+            <Text style={styles.kpiValue}>{vehiclesCount}</Text>
+            <Text style={styles.kpiLabel}>Registered Vehicles</Text>
           </Card>
 
           <Card style={styles.kpiCard}>

@@ -202,20 +202,52 @@ export const securityApi = {
   },
 
   // ── Gate Passes / Visitor Verification ───────────────────────────────────
+  async getGatePasses(params: Record<string, string> = {}) {
+    const q = new URLSearchParams(params).toString();
+    const payload = await restFetch(`/api/v1/gate-passes${q ? `?${q}` : ''}`);
+    const data = (payload?.data ?? payload ?? {}) as Record<string, unknown>;
+    return Array.isArray(data) ? data : ((data.items ?? []) as unknown[]);
+  },
+
   async verifyGatePass(passId: string) {
     const payload = await restFetch(`/api/v1/gate-passes/${encodeURIComponent(passId)}`);
     return payload?.data ?? payload;
   },
 
+  async verifyPassWithCode(body: { token?: string; otp?: string; gateId?: string; propertyId?: string }) {
+    const payload = await restFetch('/api/v1/security/gate-passes/verify', {
+      method: 'POST',
+      body
+    });
+    return payload?.data ?? payload;
+  },
+
+  async createAccessRequest(body: {
+    visitorName: string;
+    phone?: string;
+    vehicleNumber?: string;
+    purpose?: string;
+    category?: string;
+    propertyId?: string;
+    flatNumber: string;
+    gateId?: string;
+  }) {
+    const payload = await restFetch('/api/v1/security/access-requests', {
+      method: 'POST',
+      body
+    });
+    return payload?.data ?? payload;
+  },
+
   async checkInVisitor(passId: string, body: Record<string, unknown> = {}) {
-    const payload = await restFetch(`/api/v1/security/check-in/${encodeURIComponent(passId)}`, {
+    const payload = await restFetch(`/api/v1/security/gate-passes/${encodeURIComponent(passId)}/check-in`, {
       method: 'POST', body
     });
     return payload?.data ?? payload;
   },
 
   async checkOutVisitor(passId: string, body: Record<string, unknown> = {}) {
-    const payload = await restFetch(`/api/v1/security/check-out/${encodeURIComponent(passId)}`, {
+    const payload = await restFetch(`/api/v1/security/gate-passes/${encodeURIComponent(passId)}/check-out`, {
       method: 'POST', body
     });
     return payload?.data ?? payload;
@@ -223,7 +255,7 @@ export const securityApi = {
 
   async getAccessRequests(params: Record<string, string> = {}) {
     const q = new URLSearchParams(params).toString();
-    const payload = await restFetch(`/api/v1/security/access-requests${q ? `?${q}` : ''}`);
+    const payload = await restFetch(`/api/v1/gate-passes/requests${q ? `?${q}` : ''}`);
     const data = (payload?.data ?? payload ?? {}) as Record<string, unknown>;
     return Array.isArray(data) ? data : ((data.items ?? []) as unknown[]);
   },
@@ -262,6 +294,15 @@ export const securityApi = {
     const path = propertyId
       ? `/api/Property/${encodeURIComponent(propertyId)}/residents`
       : '/api/Property/residents';
+    const payload = await webFetch(path);
+    const data = payload?.data ?? payload ?? [];
+    return Array.isArray(data) ? data : [];
+  },
+
+  async getVehicles(propertyId?: string) {
+    const path = propertyId
+      ? `/api/Property/${encodeURIComponent(propertyId)}/vehicles`
+      : '/api/Property/vehicles';
     const payload = await webFetch(path);
     const data = payload?.data ?? payload ?? [];
     return Array.isArray(data) ? data : [];
