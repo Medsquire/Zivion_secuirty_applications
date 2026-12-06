@@ -15,6 +15,7 @@ import {
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { gradients } from '../theme/colors';
+import securityApi from '../services/securityApi';
 import { 
   Shield, 
   KeyRound, 
@@ -63,30 +64,9 @@ interface VisitorEntry {
   residentApproved: boolean;
 }
 
-const APARTMENT_NAME = 'Bee Property';
-const BLOCKS = ['Block A', 'Block B', 'Block C', 'Block D'];
-const FLOORS = ['Ground Floor', '1st Floor', '2nd Floor', '3rd Floor', '4th Floor', '5th Floor'];
-
-const FLATS_MAP: Record<string, { resident: string; phone: string }> = {
-  '101': { resident: 'Dr. Rajesh Sharma', phone: '+91 98765 00101' },
-  '102': { resident: 'Priya Narang', phone: '+91 98765 00102' },
-  '103': { resident: 'Amitabh Sengupta', phone: '+91 98765 00103' },
-  '104': { resident: 'Kavita Sundaram', phone: '+91 98765 00104' },
-  '201': { resident: 'Suresh Menon', phone: '+91 98765 00201' },
-  '202': { resident: 'Neha & Rohit Kapoor', phone: '+91 98765 00202' },
-  '203': { resident: 'Harish Bansal', phone: '+91 98765 00203' },
-  '204': { resident: 'Farhan Zaidi', phone: '+91 98765 00204' },
-  '301': { resident: 'Vikram & Pooja Mehta', phone: '+91 98765 00301' },
-  '302': { resident: 'Ananya Roy', phone: '+91 98765 00302' },
-  '303': { resident: 'Gurpreet Singh', phone: '+91 98765 00303' },
-  '304': { resident: 'Sunil Rao', phone: '+91 98765 00304' },
-  '401': { resident: 'Manish Chawla', phone: '+91 98765 00401' },
-  '402': { resident: 'Deepika Kulkarni', phone: '+91 98765 00402' },
-  '403': { resident: 'Tarun Varma', phone: '+91 98765 00403' },
-  '404': { resident: 'Naveen Jindal', phone: '+91 98765 00404' },
-  '501': { resident: 'Col. Sanjeev Bakshi', phone: '+91 98765 00501' },
-  '502': { resident: 'Meera Deshmukh', phone: '+91 98765 00502' },
-};
+const DEFAULT_APARTMENT_NAME = 'Bee Property';
+const DEFAULT_BLOCKS = ['Block A', 'Block B', 'Block C'];
+const DEFAULT_FLOORS = ['Floor 1', 'Floor 2', 'Floor 3', 'Floor 4'];
 
 const DELIVERY_COMPANIES = [
   { name: 'Swiggy', color: '#FC8019', bg: '#FFF7ED', border: '#FDBA74' },
@@ -106,90 +86,7 @@ const nextId = () => {
   return `req_${globalId}`;
 };
 
-const INITIAL_RECORDS: VisitorEntry[] = [
-  {
-    id: '1',
-    name: 'Suresh Kumar',
-    phone: '+91 98765 43210',
-    type: 'delivery',
-    company: 'Swiggy',
-    apartmentName: APARTMENT_NAME,
-    block: 'Block A',
-    floor: '1st Floor',
-    flat: '104',
-    residentName: 'Kavita Sundaram',
-    vehicleNo: 'MH 02 CK 4567',
-    status: 'pending',
-    requestedAt: '11:42 AM',
-    residentApproved: true,
-  },
-  {
-    id: '2',
-    name: 'Amazon Prime Logistics',
-    phone: '+91 80000 11223',
-    type: 'delivery',
-    company: 'Amazon',
-    apartmentName: APARTMENT_NAME,
-    block: 'Block B',
-    floor: '2nd Floor',
-    flat: '202',
-    residentName: 'Neha & Rohit Kapoor',
-    vehicleNo: 'DL 01 TR 9812',
-    status: 'pending',
-    requestedAt: '11:48 AM',
-    residentApproved: false,
-  },
-  {
-    id: '3',
-    name: 'Anand Verma',
-    phone: '+91 99887 66554',
-    type: 'visitor',
-    apartmentName: APARTMENT_NAME,
-    block: 'Block C',
-    floor: '3rd Floor',
-    flat: '301',
-    residentName: 'Vikram & Pooja Mehta',
-    vehicleNo: 'DL 03 XY 1200',
-    status: 'in',
-    requestedAt: '11:15 AM',
-    entryTime: '11:18 AM',
-    residentApproved: true,
-  },
-  {
-    id: '4',
-    name: 'Flipkart Delivery Partner',
-    phone: '+91 97711 22334',
-    type: 'delivery',
-    company: 'Flipkart',
-    apartmentName: APARTMENT_NAME,
-    block: 'Block A',
-    floor: '1st Floor',
-    flat: '101',
-    residentName: 'Dr. Rajesh Sharma',
-    status: 'in',
-    requestedAt: '10:55 AM',
-    entryTime: '10:58 AM',
-    residentApproved: true,
-  },
-  {
-    id: '5',
-    name: 'Ramesh Taxi (Uber)',
-    phone: '+91 91234 56789',
-    type: 'visitor',
-    company: 'Uber',
-    apartmentName: APARTMENT_NAME,
-    block: 'Block D',
-    floor: '4th Floor',
-    flat: '402',
-    residentName: 'Deepika Kulkarni',
-    vehicleNo: 'HR 26 DQ 7711',
-    status: 'out',
-    requestedAt: '09:30 AM',
-    entryTime: '09:32 AM',
-    exitTime: '10:45 AM',
-    residentApproved: true,
-  },
-];
+const INITIAL_RECORDS: VisitorEntry[] = [];
 
 export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) => {
   // Navigation: 1st Screen = OTP, Next Screen = Visitors & Vehicles
@@ -240,10 +137,66 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
     }
   };
 
-  // Shared Entry Records & Queue Filter for Screen 2
+  // Shared Entry Records & Live SQL/REST State
+  const [APARTMENT_NAME, setApartmentName] = useState(DEFAULT_APARTMENT_NAME);
+  const [BLOCKS, setBlocks] = useState<string[]>(DEFAULT_BLOCKS);
+  const [FLOORS, setFloors] = useState<string[]>(DEFAULT_FLOORS);
+  const [FLATS_MAP, setFlatsMap] = useState<Record<string, { resident: string; phone: string }>>({});
   const [entries, setEntries] = useState<VisitorEntry[]>(INITIAL_RECORDS);
   const [activeQueue, setActiveQueue] = useState<QueueFilter>('pending');
   const [searchQuery, setSearchQuery] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const [propsList, residentsList, accessReqs] = await Promise.all([
+          securityApi.getProperties().catch(() => []),
+          securityApi.getResidents().catch(() => []),
+          securityApi.getAccessRequests().catch(() => [])
+        ]);
+        if (cancelled) return;
+        const firstProp = (propsList as any[])?.[0];
+        if (firstProp?.name) setApartmentName(firstProp.name);
+
+        if (Array.isArray(residentsList) && residentsList.length > 0) {
+          const map: Record<string, { resident: string; phone: string }> = {};
+          const blkSet = new Set<string>();
+          const flrSet = new Set<string>();
+          (residentsList as any[]).forEach((r) => {
+            if (r.flatNumber) map[String(r.flatNumber)] = { resident: r.fullName || 'Resident', phone: r.phone || '' };
+            if (r.blockName) blkSet.add(r.blockName);
+            if (r.floorNumber !== undefined) flrSet.add(`Floor ${r.floorNumber}`);
+          });
+          setFlatsMap(map);
+          if (blkSet.size > 0) setBlocks(Array.from(blkSet));
+          if (flrSet.size > 0) setFloors(Array.from(flrSet));
+        }
+
+        if (Array.isArray(accessReqs) && accessReqs.length > 0) {
+          setEntries((accessReqs as any[]).map((a, idx) => ({
+            id: String(a.id || idx + 1),
+            name: a.visitorName || a.name || 'Visitor',
+            phone: a.visitorPhone || a.phone || '',
+            type: a.purpose === 'Delivery' ? 'delivery' : 'visitor',
+            company: a.company || undefined,
+            apartmentName: firstProp?.name || DEFAULT_APARTMENT_NAME,
+            block: a.blockName || 'Block A',
+            floor: a.floorName || 'Floor 1',
+            flat: String(a.flatNumber || a.unit || ''),
+            residentName: a.residentName || 'Resident',
+            vehicleNo: a.vehicleNumber || undefined,
+            status: a.status === 'CheckedIn' ? 'in' : a.status === 'CheckedOut' ? 'out' : 'pending',
+            requestedAt: a.createdAt ? new Date(a.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '',
+            residentApproved: Boolean(a.residentApproved)
+          })));
+        }
+      } catch {
+        // ignore network errors
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
 
   // ---------------------------------------------------------------------------
   // FIRST SCREEN: OTP STATE & ACTIONS

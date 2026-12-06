@@ -12,121 +12,66 @@ import {
   Platform,
   StatusBar,
   KeyboardAvoidingView,
+  ActivityIndicator,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import {
-  Phone,
+  Mail,
+  Lock,
   ArrowRight,
-  ArrowLeft,
   AlertCircle,
-  RefreshCw,
-  CheckCircle2,
+  Eye,
+  EyeOff,
 } from 'lucide-react-native';
+import securityApi from '../services/securityApi';
 
 interface LoginScreenProps {
   navigation: {
-    navigate: (screen: 'GuardDashboard' | 'SupervisorDashboard') => void;
+    navigate: (screen: 'GuardDashboard' | 'SupervisorDashboard' | 'AdminDashboard') => void;
   };
 }
 
-type AuthStep = 'phone' | 'otp';
-
 export const LoginScreen: React.FC<LoginScreenProps> = ({ navigation }) => {
-  const [step, setStep] = useState<AuthStep>('phone');
-  const [phoneNumber, setPhoneNumber] = useState('');
-  const [otp, setOtp] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
-  const [resendTimer, setResendTimer] = useState(30);
+  const [isLoading, setIsLoading] = useState(false);
 
-  // Resend Countdown Timer
-  useEffect(() => {
-    let interval: any = null;
-    if (step === 'otp' && resendTimer > 0) {
-      interval = setInterval(() => {
-        setResendTimer((prev) => prev - 1);
-      }, 1000);
-    }
-    return () => {
-      if (interval) clearInterval(interval);
-    };
-  }, [step, resendTimer]);
-
-  const handlePhoneChange = (text: string) => {
-    const cleaned = text.replace(/[^0-9]/g, '').slice(0, 10);
-    setPhoneNumber(cleaned);
-    setErrorMessage('');
-  };
-
-  const handleOtpChange = (text: string) => {
-    const cleaned = text.replace(/[^0-9]/g, '').slice(0, 6);
-    setOtp(cleaned);
-    setErrorMessage('');
-  };
-
-  // Step 1: Send OTP
-  const handleSendOtp = () => {
-    if (!phoneNumber || phoneNumber.length < 10) {
-      setErrorMessage('Please enter a valid 10-digit mobile number');
+  const handleLogin = async () => {
+    if (!email.trim()) {
+      setErrorMessage('Please enter your email address');
       return;
     }
-    setErrorMessage('');
-    setOtp('');
-    setResendTimer(30);
-    setStep('otp');
-  };
-
-  // Step 2: Verify OTP & Login
-  const handleVerifyOtp = () => {
-    if (!otp || otp.length < 6) {
-      setErrorMessage('Please enter the complete 6-digit OTP');
-      return;
-    }
-
-    if (otp !== '123456') {
-      setErrorMessage('Invalid OTP. Please enter 123456');
+    if (!password) {
+      setErrorMessage('Please enter your password');
       return;
     }
 
     setErrorMessage('');
+    setIsLoading(true);
+    try {
+      const data = await securityApi.login(email.trim(), password);
+      const user = (data?.user ?? data ?? {}) as Record<string, unknown>;
+      const role = String(user?.role ?? '').toUpperCase();
 
-    // Determine target role:
-    // Numbers ending with '1' (e.g. 9876543211) navigate to Supervisor Console;
-    // other numbers navigate to Guard Console.
-    if (phoneNumber.endsWith('1')) {
-      navigation.navigate('SupervisorDashboard');
-    } else {
-      navigation.navigate('GuardDashboard');
+      securityApi.setStoredUser(user);
+
+      // Route based on backend role
+      if (role === 'SECURITY_SUPERVISOR' || role === 'SUPERVISOR' || role === 'AGENCY_ADMIN') {
+        navigation.navigate('SupervisorDashboard');
+      } else if (role === 'SUPER_ADMIN' || role === 'ADMIN') {
+        navigation.navigate('AdminDashboard');
+      } else {
+        // Default: guard dashboard for SECURITY_GUARD, GUARD, TECHNICIAN etc.
+        navigation.navigate('GuardDashboard');
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Login failed. Please check your credentials.';
+      setErrorMessage(msg);
+    } finally {
+      setIsLoading(false);
     }
-  };
-
-  const handleResendOtp = () => {
-    if (resendTimer > 0) return;
-    setResendTimer(30);
-    setOtp('');
-    setErrorMessage('');
-  };
-
-  // Helper to render 6 visual OTP boxes
-  const renderOtpBoxes = () => {
-    const digits = otp.split('');
-    const boxes = [];
-    for (let i = 0; i < 6; i++) {
-      const isCurrent = i === digits.length;
-      const isFilled = i < digits.length;
-      boxes.push(
-        <View
-          key={i}
-          style={[
-            styles.otpBox,
-            isCurrent && styles.otpBoxCurrent,
-            isFilled && styles.otpBoxFilled,
-          ]}
-        >
-          <Text style={styles.otpBoxDigit}>{digits[i] || ''}</Text>
-        </View>
-      );
-    }
-    return <View style={styles.otpBoxesRow}>{boxes}</View>;
   };
 
   return (
@@ -156,8 +101,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ navigation }) => {
               showsVerticalScrollIndicator={false}
             >
               <View style={styles.contentWrapper}>
-                {/* Logo directly above the card only */}
-                {/* Logo directly above the card only - Icon Only */}
+                {/* Logo */}
                 <View style={styles.brandHeader}>
                   <View style={styles.brandIconBox}>
                     <Image
@@ -168,165 +112,99 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ navigation }) => {
                   </View>
                 </View>
 
-                {/* Form Card (Frosted Glass Container) */}
+                {/* Form Card */}
                 <View style={styles.formCard}>
-                  {/* =============================================================== */}
-                  {/* STEP 1: PHONE NUMBER INPUT */}
-                  {/* =============================================================== */}
-                  {step === 'phone' ? (
-                    <View>
-                      <Text style={styles.formTitle}>Sign In</Text>
+                  <Text style={styles.formTitle}>Security Sign In</Text>
+                  <Text style={styles.formSubtitle}>BEE Property Management</Text>
 
-
-                      <View style={styles.inputsSection}>
-                        {/* Phone Number Field */}
-                        <View style={styles.fieldGroup}>
-                          <Text style={styles.fieldLabel}>
-                            Phone Number <Text style={styles.requiredMark}>*</Text>
-                          </Text>
-                          <View style={styles.inputContainer}>
-                            <View style={styles.countryCodeBox}>
-                              <Phone size={19} color="#2563EB" />
-                            </View>
-                            <View style={styles.inputDivider} />
-                            <TextInput
-                              style={styles.textInput}
-                              value={phoneNumber}
-                              onChangeText={handlePhoneChange}
-                              placeholder="Enter 10-digit mobile number"
-                              placeholderTextColor="#94A3B8"
-                              keyboardType="phone-pad"
-                              maxLength={10}
-                              autoFocus={true}
-                            />
-                          </View>
+                  <View style={styles.inputsSection}>
+                    {/* Email Field */}
+                    <View style={styles.fieldGroup}>
+                      <Text style={styles.fieldLabel}>
+                        Email Address <Text style={styles.requiredMark}>*</Text>
+                      </Text>
+                      <View style={styles.inputContainer}>
+                        <View style={styles.iconBox}>
+                          <Mail size={19} color="#2563EB" />
                         </View>
+                        <View style={styles.inputDivider} />
+                        <TextInput
+                          style={styles.textInput}
+                          value={email}
+                          onChangeText={(t) => { setEmail(t); setErrorMessage(''); }}
+                          placeholder="Enter your email"
+                          placeholderTextColor="#94A3B8"
+                          keyboardType="email-address"
+                          autoCapitalize="none"
+                          autoFocus={true}
+                        />
+                      </View>
+                    </View>
 
-                        {/* Error Message */}
-                        {errorMessage ? (
-                          <View style={styles.errorContainer}>
-                            <AlertCircle size={15} color="#EF4444" />
-                            <Text style={styles.errorText}>{errorMessage}</Text>
-                          </View>
-                        ) : null}
-
-                        {/* Send OTP Button */}
+                    {/* Password Field */}
+                    <View style={styles.fieldGroup}>
+                      <Text style={styles.fieldLabel}>
+                        Password <Text style={styles.requiredMark}>*</Text>
+                      </Text>
+                      <View style={styles.inputContainer}>
+                        <View style={styles.iconBox}>
+                          <Lock size={19} color="#2563EB" />
+                        </View>
+                        <View style={styles.inputDivider} />
+                        <TextInput
+                          style={[styles.textInput, { flex: 1 }]}
+                          value={password}
+                          onChangeText={(t) => { setPassword(t); setErrorMessage(''); }}
+                          placeholder="Enter your password"
+                          placeholderTextColor="#94A3B8"
+                          secureTextEntry={!showPassword}
+                        />
                         <TouchableOpacity
-                          activeOpacity={0.85}
-                          onPress={handleSendOtp}
-                          style={styles.primaryBtnWrapper}
+                          onPress={() => setShowPassword(!showPassword)}
+                          style={styles.eyeBtn}
+                          activeOpacity={0.7}
                         >
-                          <LinearGradient
-                            colors={['#2563EB', '#0EA5E9']}
-                            start={{ x: 0, y: 0 }}
-                            end={{ x: 1, y: 1 }}
-                            style={styles.primaryBtnGradient}
-                          >
-                            <Text style={styles.primaryBtnText}>Send OTP</Text>
+                          {showPassword
+                            ? <EyeOff size={18} color="#64748B" />
+                            : <Eye size={18} color="#64748B" />}
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+
+                    {/* Error */}
+                    {errorMessage ? (
+                      <View style={styles.errorContainer}>
+                        <AlertCircle size={15} color="#EF4444" />
+                        <Text style={styles.errorText}>{errorMessage}</Text>
+                      </View>
+                    ) : null}
+
+                    {/* Sign In Button */}
+                    <TouchableOpacity
+                      activeOpacity={0.85}
+                      onPress={handleLogin}
+                      style={styles.primaryBtnWrapper}
+                      disabled={isLoading}
+                    >
+                      <LinearGradient
+                        colors={['#2563EB', '#0EA5E9']}
+                        start={{ x: 0, y: 0 }}
+                        end={{ x: 1, y: 1 }}
+                        style={styles.primaryBtnGradient}
+                      >
+                        {isLoading ? (
+                          <ActivityIndicator color="#FFFFFF" />
+                        ) : (
+                          <>
+                            <Text style={styles.primaryBtnText}>Sign In</Text>
                             <View style={styles.primaryBtnIconBox}>
                               <ArrowRight size={18} color="#FFFFFF" />
                             </View>
-                          </LinearGradient>
-                        </TouchableOpacity>
-                      </View>
-                    </View>
-                  ) : (
-                    /* =============================================================== */
-                    /* STEP 2: ENTER OTP (OTP = 123456) */
-                    /* =============================================================== */
-                    <View>
-                      <View style={styles.otpHeaderRow}>
-                        <TouchableOpacity
-                          onPress={() => {
-                            setStep('phone');
-                            setOtp('');
-                            setErrorMessage('');
-                          }}
-                          style={styles.backToPhoneBtn}
-                          activeOpacity={0.7}
-                        >
-                          <ArrowLeft size={18} color="#2563EB" />
-                        </TouchableOpacity>
-                        <View style={{ flex: 1 }}>
-                          <Text style={styles.formTitle}>Verify OTP</Text>
-                          <Text style={styles.formSubtitle}>
-                            Sent to <Text style={styles.boldPhoneText}>+91 {phoneNumber}</Text>
-                          </Text>
-                        </View>
-                      </View>
-
-                      <View style={styles.inputsSection}>
-                        {/* 6-Box OTP Display with overlaid invisible input */}
-                        <View style={styles.otpInputWrapper}>
-                          {renderOtpBoxes()}
-                          <TextInput
-                            style={styles.hiddenTextInput}
-                            value={otp}
-                            onChangeText={handleOtpChange}
-                            keyboardType="number-pad"
-                            maxLength={6}
-                            autoFocus={true}
-                          />
-                        </View>
-
-                        {/* Error Message */}
-                        {errorMessage ? (
-                          <View style={styles.errorContainer}>
-                            <AlertCircle size={15} color="#EF4444" />
-                            <Text style={styles.errorText}>{errorMessage}</Text>
-                          </View>
-                        ) : null}
-
-                        {/* Resend OTP Row */}
-                        <View style={styles.resendRow}>
-                          {resendTimer > 0 ? (
-                            <Text style={styles.resendTimerText}>
-                              Resend OTP in <Text style={styles.timerBold}>{resendTimer}s</Text>
-                            </Text>
-                          ) : (
-                            <TouchableOpacity
-                              onPress={handleResendOtp}
-                              style={styles.resendBtn}
-                              activeOpacity={0.7}
-                            >
-                              <RefreshCw size={13} color="#2563EB" />
-                              <Text style={styles.resendBtnText}>Resend OTP</Text>
-                            </TouchableOpacity>
-                          )}
-
-                          <TouchableOpacity
-                            onPress={() => {
-                              setStep('phone');
-                              setOtp('');
-                              setErrorMessage('');
-                            }}
-                            activeOpacity={0.7}
-                          >
-                            <Text style={styles.changeNumberText}>Edit Phone Number</Text>
-                          </TouchableOpacity>
-                        </View>
-
-                        {/* Verify & Login Button */}
-                        <TouchableOpacity
-                          activeOpacity={0.85}
-                          onPress={handleVerifyOtp}
-                          style={styles.primaryBtnWrapper}
-                        >
-                          <LinearGradient
-                            colors={['#2563EB', '#0EA5E9']}
-                            start={{ x: 0, y: 0 }}
-                            end={{ x: 1, y: 1 }}
-                            style={styles.primaryBtnGradient}
-                          >
-                            <Text style={styles.primaryBtnText}>Verify & Login</Text>
-                            <View style={styles.primaryBtnIconBox}>
-                              <CheckCircle2 size={18} color="#FFFFFF" />
-                            </View>
-                          </LinearGradient>
-                        </TouchableOpacity>
-                      </View>
-                    </View>
-                  )}
+                          </>
+                        )}
+                      </LinearGradient>
+                    </TouchableOpacity>
+                  </View>
                 </View>
               </View>
             </ScrollView>
@@ -338,20 +216,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ navigation }) => {
 };
 
 const styles = StyleSheet.create({
-  fullScreenBackground: {
-    flex: 1,
-    width: '100%',
-    height: '100%',
-  },
-  gradientOverlay: {
-    flex: 1,
-  },
-  safeArea: {
-    flex: 1,
-  },
-  keyboardContainer: {
-    flex: 1,
-  },
+  fullScreenBackground: { flex: 1, width: '100%', height: '100%' },
+  gradientOverlay: { flex: 1 },
+  safeArea: { flex: 1 },
+  keyboardContainer: { flex: 1 },
   scrollContainer: {
     flexGrow: 1,
     justifyContent: 'flex-end',
@@ -360,12 +228,7 @@ const styles = StyleSheet.create({
     paddingTop: 40,
     paddingBottom: 0,
   },
-  contentWrapper: {
-    width: '100%',
-    maxWidth: 460,
-  },
-
-  // Brand Logo Header (Directly Above the Card Only)
+  contentWrapper: { width: '100%', maxWidth: 460 },
   brandHeader: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -389,32 +252,7 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     borderColor: 'rgba(255, 255, 255, 0.95)',
   },
-  brandLogoImage: {
-    width: '100%',
-    height: '100%',
-    borderRadius: 14,
-  },
-  brandTitle: {
-    color: '#FFFFFF',
-    fontSize: 20,
-    fontWeight: '900',
-    letterSpacing: 0.5,
-    textShadowColor: 'rgba(0, 0, 0, 0.45)',
-    textShadowOffset: { width: 0, height: 1 },
-    textShadowRadius: 4,
-  },
-  brandSubtitle: {
-    color: '#93C5FD',
-    fontSize: 12,
-    fontWeight: '700',
-    letterSpacing: 0.4,
-    marginTop: 2,
-    textShadowColor: 'rgba(0, 0, 0, 0.35)',
-    textShadowOffset: { width: 0, height: 1 },
-    textShadowRadius: 3,
-  },
-
-  // Form Card (Frosted Glass Container Docked at Bottom)
+  brandLogoImage: { width: '100%', height: '100%', borderRadius: 14 },
   formCard: {
     backgroundColor: 'rgba(255, 255, 255, 0.92)',
     borderTopLeftRadius: 32,
@@ -440,39 +278,12 @@ const styles = StyleSheet.create({
       } as any,
     }),
   },
-  formTitle: {
-    fontSize: 24,
-    fontWeight: '800',
-    color: '#0F172A',
-    letterSpacing: -0.4,
-  },
-  formSubtitle: {
-    fontSize: 13,
-    color: '#64748B',
-    marginTop: 3,
-    marginBottom: 20,
-  },
-  boldPhoneText: {
-    fontWeight: '700',
-    color: '#0F172A',
-  },
-
-  // Inputs
-  inputsSection: {
-    gap: 16,
-  },
-  fieldGroup: {
-    gap: 6,
-  },
-  fieldLabel: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#334155',
-  },
-  requiredMark: {
-    color: '#EF4444',
-    fontWeight: '700',
-  },
+  formTitle: { fontSize: 24, fontWeight: '800', color: '#0F172A', letterSpacing: -0.4 },
+  formSubtitle: { fontSize: 13, color: '#64748B', marginTop: 3, marginBottom: 20 },
+  inputsSection: { gap: 16 },
+  fieldGroup: { gap: 6 },
+  fieldLabel: { fontSize: 13, fontWeight: '700', color: '#334155' },
+  requiredMark: { color: '#EF4444', fontWeight: '700' },
   inputContainer: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -483,23 +294,12 @@ const styles = StyleSheet.create({
     height: 52,
     paddingHorizontal: 14,
     ...Platform.select({
-      web: {
-        backdropFilter: 'blur(10px)',
-        WebkitBackdropFilter: 'blur(10px)',
-      } as any,
+      web: { backdropFilter: 'blur(10px)', WebkitBackdropFilter: 'blur(10px)' } as any,
     }),
   },
-  countryCodeBox: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingRight: 8,
-  },
-  inputDivider: {
-    width: 1,
-    height: 22,
-    backgroundColor: '#CBD5E1',
-    marginRight: 10,
-  },
+  iconBox: { alignItems: 'center', justifyContent: 'center', paddingRight: 8 },
+  eyeBtn: { padding: 4 },
+  inputDivider: { width: 1, height: 22, backgroundColor: '#CBD5E1', marginRight: 10 },
   textInput: {
     flex: 1,
     height: '100%',
@@ -507,105 +307,8 @@ const styles = StyleSheet.create({
     color: '#0F172A',
     fontWeight: '600',
     letterSpacing: 0.5,
-    ...Platform.select({
-      web: {
-        outlineStyle: 'none',
-      } as any,
-    }),
+    ...Platform.select({ web: { outlineStyle: 'none' } as any }),
   },
-
-  // OTP Verification View
-  otpHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 10,
-    marginBottom: 4,
-  },
-  backToPhoneBtn: {
-    padding: 6,
-    marginTop: 2,
-    borderRadius: 8,
-    backgroundColor: 'rgba(37, 99, 235, 0.08)',
-  },
-  otpInputWrapper: {
-    position: 'relative',
-    marginVertical: 4,
-  },
-  otpBoxesRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  otpBox: {
-    flex: 1,
-    height: 54,
-    borderRadius: 12,
-    backgroundColor: 'rgba(255, 255, 255, 0.75)',
-    borderWidth: 1.5,
-    borderColor: 'rgba(255, 255, 255, 0.95)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    ...Platform.select({
-      web: {
-        backdropFilter: 'blur(10px)',
-        WebkitBackdropFilter: 'blur(10px)',
-      } as any,
-    }),
-  },
-  otpBoxCurrent: {
-    borderColor: '#2563EB',
-    backgroundColor: '#EFF6FF',
-  },
-  otpBoxFilled: {
-    borderColor: '#93C5FD',
-    backgroundColor: '#F8FAFC',
-  },
-  otpBoxDigit: {
-    fontSize: 22,
-    fontWeight: '800',
-    color: '#0F172A',
-    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
-  },
-  hiddenTextInput: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    opacity: 0,
-    fontSize: 24,
-  },
-  resendRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginTop: 2,
-  },
-  resendTimerText: {
-    fontSize: 12,
-    color: '#64748B',
-  },
-  timerBold: {
-    fontWeight: '700',
-    color: '#0F172A',
-  },
-  resendBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-  },
-  resendBtnText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#2563EB',
-  },
-  changeNumberText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#64748B',
-  },
-
-  // Error Banner
   errorContainer: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -617,14 +320,7 @@ const styles = StyleSheet.create({
     paddingVertical: 9,
     gap: 8,
   },
-  errorText: {
-    color: '#DC2626',
-    fontSize: 12,
-    fontWeight: '600',
-    flex: 1,
-  },
-
-  // Primary Buttons
+  errorText: { color: '#DC2626', fontSize: 12, fontWeight: '600', flex: 1 },
   primaryBtnWrapper: {
     borderRadius: 14,
     overflow: 'hidden',
@@ -643,11 +339,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     gap: 10,
   },
-  primaryBtnText: {
-    color: '#FFFFFF',
-    fontSize: 15,
-    fontWeight: '700',
-  },
+  primaryBtnText: { color: '#FFFFFF', fontSize: 15, fontWeight: '700' },
   primaryBtnIconBox: {
     width: 26,
     height: 26,
