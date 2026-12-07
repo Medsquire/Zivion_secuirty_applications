@@ -130,11 +130,16 @@ async function webFetch(path: string, options: {
   method?: string;
   body?: unknown;
   headers?: Record<string, string>;
+  auth?: boolean;
 } = {}): Promise<Record<string, unknown>> {
   if (!WEB_API_BASE) throw new Error('Web API base URL is not configured.');
-  const { method = 'GET', body, headers = {} } = options;
+  const { method = 'GET', body, headers = {}, auth = true } = options;
 
   const reqHeaders: Record<string, string> = { ...headers };
+  if (auth) {
+    const token = getAccessToken();
+    if (token && !reqHeaders['Authorization']) reqHeaders['Authorization'] = `Bearer ${token}`;
+  }
   let reqBody: string | FormData | undefined;
   if (body !== undefined && body !== null && !(body instanceof FormData)) {
     reqHeaders['Content-Type'] = 'application/json';
@@ -173,15 +178,16 @@ export const securityApi = {
   getStoredUser,
   setStoredUser,
 
-  // ── Auth ─────────────────────────────────────────────────────────────────
+  // ── Auth (SQL Web API /api/Auth/*) ───────────────────────────────────────
   async login(email: string, password: string) {
-    const payload = await restFetch('/api/v1/auth/login', {
+    const payload = await webFetch('/api/Auth/login', {
       method: 'POST',
       body: { email, password },
       auth: false
     });
     const data = (payload?.data ?? payload ?? {}) as Record<string, unknown>;
-    const accessToken = (data.accessToken ?? data.token) as string | undefined;
+    const userObj = (data.user ?? {}) as Record<string, unknown>;
+    const accessToken = (data.accessToken ?? data.token ?? userObj.token) as string | undefined;
     if (!accessToken) throw new Error('No access token returned from login.');
     setTokens(accessToken, data.refreshToken as string | undefined);
     if (data.user) setStoredUser(data.user as Record<string, unknown>);
@@ -189,7 +195,7 @@ export const securityApi = {
   },
 
   async getMe() {
-    const payload = await restFetch('/api/v1/auth/me');
+    const payload = await webFetch('/api/Auth/me');
     return payload?.data ?? payload;
   },
 
