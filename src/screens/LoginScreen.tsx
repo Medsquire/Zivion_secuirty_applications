@@ -40,7 +40,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ navigation }) => {
 
   const handleLogin = async () => {
     if (!email.trim()) {
-      setErrorMessage('Please enter your email address');
+      setErrorMessage('Please enter your mobile number or email address');
       return;
     }
     if (!password) {
@@ -121,7 +121,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ navigation }) => {
                     {/* Email Field */}
                     <View style={styles.fieldGroup}>
                       <Text style={styles.fieldLabel}>
-                        Email Address <Text style={styles.requiredMark}>*</Text>
+                        Mobile Number or Email <Text style={styles.requiredMark}>*</Text>
                       </Text>
                       <View style={styles.inputContainer}>
                         <View style={styles.iconBox}>
@@ -132,9 +132,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ navigation }) => {
                           style={styles.textInput}
                           value={email}
                           onChangeText={(t) => { setEmail(t); setErrorMessage(''); }}
-                          placeholder="Enter your email"
+                          placeholder="Enter mobile number or email"
                           placeholderTextColor="#94A3B8"
-                          keyboardType="email-address"
+                          keyboardType="default"
                           autoCapitalize="none"
                           autoFocus={true}
                         />
