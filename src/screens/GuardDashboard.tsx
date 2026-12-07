@@ -417,7 +417,8 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
   // ---------------------------------------------------------------------------
   const [visitorModalOpen, setVisitorModalOpen] = useState(false);
   const [entryKind, setEntryKind] = useState<EntryType>('visitor');
-  const [selectedCompany, setSelectedCompany] = useState('Swiggy');
+  const [selectedCompany, setSelectedCompany] = useState('');
+  const [deliveryPopupOpen, setDeliveryPopupOpen] = useState(false);
   const [visitorName, setVisitorName] = useState('');
   const [visitorPhone, setVisitorPhone] = useState('');
   const [vehicleNumber, setVehicleNumber] = useState('');
@@ -441,7 +442,9 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
 
   const openVisitorModal = (kind: EntryType) => {
     setEntryKind(kind);
-    setVisitorName(kind === 'delivery' ? `${selectedCompany} Partner` : '');
+    setSelectedCompany('');
+    setDeliveryPopupOpen(false);
+    setVisitorName('');
     setVisitorPhone('');
     setVehicleNumber('');
     setCapturedPhoto(null);
@@ -483,6 +486,10 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
   const handleSendRequestToResident = async () => {
     if (!selectedPropertyId || !selectedBlock || !selectedFloor || !selectedFlat) {
       Alert.alert('Destination Required *', 'Please complete Apartment, Tower/Block, Floor, and Flat selection.');
+      return;
+    }
+    if (entryKind === 'delivery' && !selectedCompany) {
+      Alert.alert('Delivery Company Required *', 'Please select a Delivery Company.');
       return;
     }
     if (!visitorName.trim()) {
@@ -1186,7 +1193,6 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
             <View style={styles.sheetHeader}>
               <View style={styles.sheetHeaderTitleGroup}>
                 <Text style={styles.sheetTitle}>New Entry Request</Text>
-                <Text style={styles.sheetSub}>Sends notification directly to Residence App</Text>
               </View>
               <TouchableOpacity onPress={() => setVisitorModalOpen(false)} style={styles.closeBtn}>
                 <X size={20} color="#475569" strokeWidth={1.75} />
@@ -1213,7 +1219,11 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
                   style={[styles.typeSwitchBtn, entryKind === 'delivery' && styles.typeSwitchBtnActive]}
                   onPress={() => {
                     setEntryKind('delivery');
-                    setVisitorName(`${selectedCompany} Partner`);
+                    setVisitorName(selectedCompany ? `${selectedCompany} Partner` : '');
+                    if (!selectedCompany) {
+                      setDropdownOpen(null);
+                      setDeliveryPopupOpen(true);
+                    }
                   }}
                   activeOpacity={0.8}
                 >
@@ -1463,9 +1473,6 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
                         <Text style={styles.matrixTitle}>
                           Select Flat — {selectedFloor || 'Floor'}
                         </Text>
-                        <Text style={styles.matrixSubtitle} numberOfLines={1}>
-                          {selectedPropertyNameModal || APARTMENT_NAME} • {selectedBlock}
-                        </Text>
                       </View>
                       <TouchableOpacity
                         onPress={() => {
@@ -1580,33 +1587,74 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
 
               {entryKind === 'delivery' && (
                 <View style={styles.formGroup}>
-                  <Text style={styles.formLabel}>SELECT DELIVERY COMPANY</Text>
-                  <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipsScroll}>
-                    {DELIVERY_COMPANIES.map(comp => (
-                      <TouchableOpacity
-                        key={comp.name}
-                        style={[
-                          styles.companyChip,
-                          { backgroundColor: comp.bg, borderColor: comp.border },
-                          selectedCompany === comp.name && styles.companyChipSelected
-                        ]}
-                        onPress={() => {
-                          setSelectedCompany(comp.name);
-                          setVisitorName(`${comp.name} Partner`);
-                        }}
-                        activeOpacity={0.8}
+                  <Text style={styles.formLabel}>
+                    DELIVERY COMPANY <Text style={styles.requiredAsterisk}>*</Text>
+                  </Text>
+                  <TouchableOpacity
+                    style={styles.dropdownTrigger}
+                    onPress={() => setDeliveryPopupOpen(true)}
+                    activeOpacity={0.8}
+                  >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
+                      <Package size={16} color={selectedCompany ? '#2563EB' : '#94A3B8'} />
+                      <Text
+                        style={[styles.dropdownTriggerText, !selectedCompany && styles.dropdownPlaceholderText]}
+                        numberOfLines={1}
                       >
-                        <Text style={[styles.companyChipText, { color: comp.color }]}>
-                          {comp.name}
-                        </Text>
-                        {selectedCompany === comp.name && (
-                          <Check size={14} color={comp.color} strokeWidth={2.4} style={{ marginLeft: 4 }} />
-                        )}
-                      </TouchableOpacity>
-                    ))}
-                  </ScrollView>
+                        {selectedCompany || 'Select Delivery Company...'}
+                      </Text>
+                    </View>
+                    <ChevronDown size={17} color="#2563EB" />
+                  </TouchableOpacity>
                 </View>
               )}
+
+              {/* Delivery Company Row & Column Popup (No Subtitles) */}
+              <Modal visible={deliveryPopupOpen} animationType="fade" transparent>
+                <View style={styles.matrixOverlay}>
+                  <View style={[styles.matrixDialog, { maxWidth: 460 }]}>
+                    <View style={styles.matrixHeader}>
+                      <Text style={styles.matrixTitle}>Select Delivery Company</Text>
+                      <TouchableOpacity
+                        onPress={() => setDeliveryPopupOpen(false)}
+                        style={styles.closeBtn}
+                      >
+                        <X size={20} color="#475569" strokeWidth={1.8} />
+                      </TouchableOpacity>
+                    </View>
+
+                    <View style={styles.deliveryPopupGrid}>
+                      {DELIVERY_COMPANIES.map((comp) => {
+                        const active = selectedCompany === comp.name;
+                        return (
+                          <TouchableOpacity
+                            key={comp.name}
+                            style={[
+                              styles.deliveryGridCell,
+                              { backgroundColor: comp.bg, borderColor: comp.border },
+                              active && styles.deliveryGridCellActive
+                            ]}
+                            onPress={() => {
+                              setSelectedCompany(comp.name);
+                              setVisitorName(`${comp.name} Partner`);
+                              setDeliveryPopupOpen(false);
+                            }}
+                            activeOpacity={0.8}
+                          >
+                            <Text
+                              style={[styles.deliveryGridCellText, { color: comp.color }]}
+                              numberOfLines={1}
+                            >
+                              {comp.name}
+                            </Text>
+                            {active && <Check size={14} color={comp.color} strokeWidth={2.5} />}
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </View>
+                </View>
+              </Modal>
 
               <View style={styles.formGroup}>
                 <Text style={styles.formLabel}>
@@ -4178,5 +4226,36 @@ const styles = StyleSheet.create({
   },
   flatCellResidentActive: {
     color: 'rgba(255, 255, 255, 0.88)',
+  },
+  deliveryPopupGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    padding: 16,
+  },
+  deliveryGridCell: {
+    width: '31%',
+    minWidth: 92,
+    flexGrow: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    borderWidth: 1.5,
+    borderRadius: 12,
+    paddingVertical: 13,
+    paddingHorizontal: 8,
+  },
+  deliveryGridCellActive: {
+    borderWidth: 2.2,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.12,
+    shadowRadius: 6,
+    elevation: 3,
+  },
+  deliveryGridCellText: {
+    fontSize: 13,
+    fontWeight: '800',
   },
 });
