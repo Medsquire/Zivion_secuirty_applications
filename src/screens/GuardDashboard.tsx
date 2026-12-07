@@ -36,9 +36,42 @@ import {
   Building, 
   User, 
   ChevronLeft, 
+  ChevronDown,
+  Layers,
+  Grid3x3,
   Users, 
   ScanLine 
 } from 'lucide-react-native';
+
+interface FlatItem {
+  id: string;
+  number: string;
+  status?: string;
+  residentName?: string;
+  phone?: string;
+}
+
+interface FloorItem {
+  id: string;
+  floorNumber: number;
+  name: string;
+  flats: FlatItem[];
+}
+
+interface BlockItem {
+  id: string;
+  code?: string;
+  name: string;
+  floors: FloorItem[];
+}
+
+interface PropertySummary {
+  id: string;
+  name: string;
+  city?: string;
+  totalBlocks?: number;
+  totalFlats?: number;
+}
 
 type ScreenTab = 'otp' | 'visitors';
 type EntryType = 'visitor' | 'delivery';
@@ -137,58 +170,144 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
     }
   };
 
-  // Shared Entry Records & Live SQL/REST State
+  // Shared Entry Records & Live SQL/REST Property Hierarchy State
+  const [propertiesList, setPropertiesList] = useState<PropertySummary[]>([]);
+  const [selectedPropertyId, setSelectedPropertyId] = useState('');
+  const [propertyHierarchy, setPropertyHierarchy] = useState<BlockItem[]>([]);
+  const [loadingHierarchy, setLoadingHierarchy] = useState(false);
   const [APARTMENT_NAME, setApartmentName] = useState(DEFAULT_APARTMENT_NAME);
-  const [BLOCKS, setBlocks] = useState<string[]>(DEFAULT_BLOCKS);
-  const [FLOORS, setFloors] = useState<string[]>(DEFAULT_FLOORS);
   const [FLATS_MAP, setFlatsMap] = useState<Record<string, { resident: string; phone: string }>>({});
   const [entries, setEntries] = useState<VisitorEntry[]>(INITIAL_RECORDS);
   const [activeQueue, setActiveQueue] = useState<QueueFilter>('pending');
   const [searchQuery, setSearchQuery] = useState('');
 
+  const loadPropertyHierarchy = async (propId: string, propNameOverride?: string) => {
+    if (!propId) return;
+    setLoadingHierarchy(true);
+    try {
+      const [detailRaw, residentsRaw] = await Promise.all([
+        securityApi.getPropertyById(propId).catch(() => null),
+        securityApi.getResidents(propId).catch(() => [])
+      ]);
+
+      const residentLookup: Record<string, { resident: string; phone: string }> = {};
+      if (Array.isArray(residentsRaw)) {
+        (residentsRaw as any[]).forEach((r) => {
+          if (r.flatNumber) {
+            residentLookup[String(r.flatNumber)] = {
+              resident: r.fullName || 'Resident',
+              phone: r.phone || ''
+            };
+          }
+        });
+      }
+
+      const detail = (detailRaw || {}) as any;
+      if (detail?.name || propNameOverride) {
+        setApartmentName(detail?.name || propNameOverride || '');
+      }
+
+      const rawBlocks = Array.isArray(detail?.blocks) ? detail.blocks : [];
+      const parsedBlocks: BlockItem[] = rawBlocks.map((b: any, bIdx: number) => {
+        const rawFloors = Array.isArray(b.floors) ? [...b.floors] : [];
+        rawFloors.sort((a: any, c: any) => Number(a.floorNumber || 0) - Number(c.floorNumber || 0));
+
+        const floors: FloorItem[] = rawFloors.map((f: any, fIdx: number) => {
+          const rawFlats = Array.isArray(f.flats) ? [...f.flats] : [];
+          rawFlats.sort((a: any, c: any) =>
+            String(a.number || '').localeCompare(String(c.number || ''), undefined, { numeric: true })
+          );
+
+          const flats: FlatItem[] = rawFlats.map((flt: any, fltIdx: number) => {
+            const flatNo = String(flt.number || flt.flatNumber || fltIdx + 1);
+            const fallbackRes = residentLookup[flatNo];
+            const resName = flt.residentName || fallbackRes?.resident || '';
+            const resPhone = flt.phone || fallbackRes?.phone || '';
+            if (resName || resPhone) {
+              residentLookup[flatNo] = { resident: resName || 'Resident', phone: resPhone };
+            }
+            return {
+              id: String(flt.id || `${fIdx}-${fltIdx}`),
+              number: flatNo,
+              status: flt.status || (resName ? 'Occupied' : 'Vacant'),
+              residentName: resName,
+              phone: resPhone
+            };
+          });
+
+          return {
+            id: String(f.id || `${bIdx}-${fIdx}`),
+            floorNumber: Number(f.floorNumber ?? fIdx + 1),
+            name: f.name || `Floor ${f.floorNumber ?? fIdx + 1}`,
+            flats
+          };
+        });
+
+        return {
+          id: String(b.id || bIdx),
+          code: b.code || '',
+          name: b.name || b.code || `Block ${bIdx + 1}`,
+          floors
+        };
+      });
+
+      setFlatsMap(residentLookup);
+      setPropertyHierarchy(parsedBlocks);
+
+      const firstBlock = parsedBlocks[0];
+      const firstFloor = firstBlock?.floors?.[0];
+      const firstFlat = firstFloor?.flats?.[0];
+      setSelectedBlock(firstBlock?.name || '');
+      setSelectedFloor(firstFloor?.name || '');
+      setSelectedFlat(firstFlat?.number || '');
+    } finally {
+      setLoadingHierarchy(false);
+    }
+  };
+
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        const [propsList, residentsList, accessReqs] = await Promise.all([
+        const [propsList, accessReqs] = await Promise.all([
           securityApi.getProperties().catch(() => []),
-          securityApi.getResidents().catch(() => []),
           securityApi.getAccessRequests().catch(() => [])
         ]);
         if (cancelled) return;
-        const firstProp = (propsList as any[])?.[0];
-        if (firstProp?.name) setApartmentName(firstProp.name);
 
-        if (Array.isArray(residentsList) && residentsList.length > 0) {
-          const map: Record<string, { resident: string; phone: string }> = {};
-          const blkSet = new Set<string>();
-          const flrSet = new Set<string>();
-          (residentsList as any[]).forEach((r) => {
-            if (r.flatNumber) map[String(r.flatNumber)] = { resident: r.fullName || 'Resident', phone: r.phone || '' };
-            if (r.blockName) blkSet.add(r.blockName);
-            if (r.floorNumber !== undefined) flrSet.add(`Floor ${r.floorNumber}`);
-          });
-          setFlatsMap(map);
-          if (blkSet.size > 0) setBlocks(Array.from(blkSet));
-          if (flrSet.size > 0) setFloors(Array.from(flrSet));
+        const cleanProps: PropertySummary[] = Array.isArray(propsList)
+          ? (propsList as any[]).map((p) => ({
+              id: String(p.id),
+              name: p.name || `Apartment ${p.id}`,
+              city: p.city || '',
+              totalBlocks: p.totalBlocks,
+              totalFlats: p.totalFlats
+            }))
+          : [];
+
+        setPropertiesList(cleanProps);
+        if (cleanProps.length > 0) {
+          setSelectedPropertyId(cleanProps[0].id);
+          setApartmentName(cleanProps[0].name);
+          await loadPropertyHierarchy(cleanProps[0].id, cleanProps[0].name);
         }
 
         if (Array.isArray(accessReqs)) {
           setEntries((accessReqs as any[]).map((a, idx) => ({
             id: String(a.id || a.publicId || idx + 1),
-            name: a.visitorName || a.name || 'Visitor',
-            phone: a.visitorPhone || a.phone || '',
-            type: a.purpose === 'Delivery' ? 'delivery' : 'visitor',
-            company: a.company || undefined,
-            apartmentName: firstProp?.name || DEFAULT_APARTMENT_NAME,
+            name: a.visitorName || a.visitor?.name || a.name || 'Visitor',
+            phone: a.visitorPhone || a.visitor?.phone || a.phone || '',
+            type: (a.purpose || a.visitor?.purpose || a.requestType || '').toUpperCase().includes('DELIVERY') ? 'delivery' : 'visitor',
+            company: a.company || a.visitor?.organization || undefined,
+            apartmentName: a.apartmentName || cleanProps[0]?.name || DEFAULT_APARTMENT_NAME,
             block: a.blockName || '',
             floor: a.floorName || '',
             flat: String(a.flatNumber || a.unit || ''),
-            residentName: a.residentName || '',
-            vehicleNo: a.vehicleNumber || undefined,
+            residentName: a.residentName || a.requestedBy?.name || '',
+            vehicleNo: a.vehicleNumber || a.visitor?.vehicleNumber || undefined,
             status: a.status === 'CheckedIn' ? 'in' : a.status === 'CheckedOut' ? 'out' : 'pending',
             requestedAt: a.createdAt ? new Date(a.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '',
-            residentApproved: Boolean(a.residentApproved)
+            residentApproved: Boolean(a.residentApproved || a.approval?.status === 'APPROVED')
           })));
         }
       } catch {
@@ -308,9 +427,12 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
   const [visitorName, setVisitorName] = useState('');
   const [visitorPhone, setVisitorPhone] = useState('');
   const [vehicleNumber, setVehicleNumber] = useState('');
-  const [selectedBlock, setSelectedBlock] = useState('Block A');
-  const [selectedFloor, setSelectedFloor] = useState('1st Floor');
-  const [selectedFlat, setSelectedFlat] = useState('104');
+  const [selectedBlock, setSelectedBlock] = useState('');
+  const [selectedFloor, setSelectedFloor] = useState('');
+  const [selectedFlat, setSelectedFlat] = useState('');
+  const [dropdownOpen, setDropdownOpen] = useState<'apartment' | 'tower' | null>(null);
+  const [floorFlatPopupOpen, setFloorFlatPopupOpen] = useState(false);
+  const [flatSearchQuery, setFlatSearchQuery] = useState('');
   const [capturedPhoto, setCapturedPhoto] = useState<string | null>(null);
 
   const [vehicleModalOpen, setVehicleModalOpen] = useState(false);
@@ -341,6 +463,10 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
       Alert.alert('Required', 'Please enter person or rider name.');
       return;
     }
+    if (!selectedPropertyId || !selectedFlat) {
+      Alert.alert('Destination Required', 'Please select Apartment, Tower, Floor, and Flat from the directory.');
+      return;
+    }
 
     const mapped = FLATS_MAP[selectedFlat] || { resident: '', phone: '' };
     const now = new Date();
@@ -354,7 +480,8 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
         vehicleNumber: vehicleNumber.trim() ? vehicleNumber.toUpperCase() : undefined,
         purpose: entryKind === 'delivery' ? `${selectedCompany} Delivery` : 'Visitor Arrival',
         category: entryKind === 'delivery' ? 'DELIVERY' : 'VISITOR',
-        flatNumber: selectedFlat || '',
+        propertyId: selectedPropertyId,
+        flatNumber: selectedFlat,
         gateId: 'Main Gate'
       });
 
@@ -466,7 +593,40 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
     );
   });
 
-  const selectedResident = FLATS_MAP[selectedFlat] || { resident: 'Resident', phone: '' };
+  const currentBlockObj = propertyHierarchy.find(b => b.name === selectedBlock) || propertyHierarchy[0] || null;
+  const currentFloors = currentBlockObj?.floors || [];
+  const selectedFlatObj = currentFloors
+    .flatMap(flr => flr.flats)
+    .find(flt => flt.number === selectedFlat);
+  const selectedResident = selectedFlatObj?.residentName
+    ? { resident: selectedFlatObj.residentName, phone: selectedFlatObj.phone || '' }
+    : (FLATS_MAP[selectedFlat] || { resident: selectedFlat ? 'Vacant / No Resident Listed' : 'Select Flat', phone: '' });
+
+  const handleSelectApartment = async (prop: PropertySummary) => {
+    setDropdownOpen(null);
+    setSelectedPropertyId(prop.id);
+    setApartmentName(prop.name);
+    setSelectedBlock('');
+    setSelectedFloor('');
+    setSelectedFlat('');
+    await loadPropertyHierarchy(prop.id, prop.name);
+  };
+
+  const handleSelectTower = (block: BlockItem) => {
+    setDropdownOpen(null);
+    setSelectedBlock(block.name);
+    const firstFloor = block.floors?.[0];
+    const firstFlat = firstFloor?.flats?.[0];
+    setSelectedFloor(firstFloor?.name || '');
+    setSelectedFlat(firstFlat?.number || '');
+  };
+
+  const handleSelectFloorAndFlat = (floorName: string, flatObj: FlatItem) => {
+    setSelectedFloor(floorName);
+    setSelectedFlat(flatObj.number);
+    setFloorFlatPopupOpen(false);
+    setFlatSearchQuery('');
+  };
 
   return (
     <LinearGradient
@@ -1026,72 +1186,139 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
                 </TouchableOpacity>
               </View>
 
-              {/* 4-Step Hierarchy */}
+              {/* 3-Step Live DB Cascading Selector */}
               <View style={styles.hierarchyCard}>
                 <View style={styles.hierarchyTitleRow}>
                   <Building size={16} color="#2563EB" strokeWidth={1.75} />
-                  <Text style={styles.hierarchyTitle}>DESTINATION FLAT HIERARCHY</Text>
+                  <Text style={styles.hierarchyTitle}>DESTINATION FLAT HIERARCHY (LIVE DB)</Text>
                 </View>
 
+                {/* Step 1: Apartment Dropdown */}
                 <View style={styles.hierarchyStep}>
-                  <Text style={styles.stepLabel}>1. Apartment Society</Text>
-                  <View style={styles.fixedAptBox}>
-                    <Text style={styles.fixedAptText}>{APARTMENT_NAME}</Text>
-                  </View>
+                  <Text style={styles.stepLabel}>1. Select Apartment *</Text>
+                  <TouchableOpacity
+                    style={styles.dropdownTrigger}
+                    onPress={() => setDropdownOpen(prev => (prev === 'apartment' ? null : 'apartment'))}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={styles.dropdownTriggerText} numberOfLines={1}>
+                      {APARTMENT_NAME || (propertiesList.length === 0 ? 'Loading apartments...' : 'Choose Apartment')}
+                    </Text>
+                    <ChevronDown size={17} color="#2563EB" />
+                  </TouchableOpacity>
+                  {dropdownOpen === 'apartment' && (
+                    <View style={styles.dropdownMenu}>
+                      <ScrollView style={{ maxHeight: 170 }} nestedScrollEnabled>
+                        {propertiesList.length === 0 ? (
+                          <Text style={styles.dropdownEmptyText}>No apartments found in SQL database.</Text>
+                        ) : (
+                          propertiesList.map((prop) => {
+                            const active = prop.id === selectedPropertyId;
+                            return (
+                              <TouchableOpacity
+                                key={prop.id}
+                                style={[styles.dropdownItem, active && styles.dropdownItemActive]}
+                                onPress={() => handleSelectApartment(prop)}
+                                activeOpacity={0.75}
+                              >
+                                <View style={{ flex: 1 }}>
+                                  <Text style={[styles.dropdownItemTitle, active && styles.dropdownItemTitleActive]}>
+                                    {prop.name}
+                                  </Text>
+                                  <Text style={styles.dropdownItemSub}>
+                                    {prop.city ? `${prop.city} • ` : ''}{prop.totalBlocks ?? 0} Towers • {prop.totalFlats ?? 0} Flats
+                                  </Text>
+                                </View>
+                                {active && <Check size={16} color="#2563EB" />}
+                              </TouchableOpacity>
+                            );
+                          })
+                        )}
+                      </ScrollView>
+                    </View>
+                  )}
                 </View>
 
+                {/* Step 2: Tower / Block Dropdown */}
                 <View style={styles.hierarchyStep}>
-                  <Text style={styles.stepLabel}>2. Select Block</Text>
-                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.horizontalScrollContent}>
-                    {BLOCKS.map(blk => (
-                      <TouchableOpacity
-                        key={blk}
-                        style={[styles.pillBtn, selectedBlock === blk && styles.pillBtnActive]}
-                        onPress={() => setSelectedBlock(blk)}
-                        activeOpacity={0.8}
-                      >
-                        <Text style={[styles.pillBtnText, selectedBlock === blk && styles.pillBtnTextActive]}>
-                          {blk}
+                  <Text style={styles.stepLabel}>2. Select Tower / Block *</Text>
+                  <TouchableOpacity
+                    style={[styles.dropdownTrigger, !selectedPropertyId && { opacity: 0.6 }]}
+                    disabled={!selectedPropertyId || loadingHierarchy}
+                    onPress={() => setDropdownOpen(prev => (prev === 'tower' ? null : 'tower'))}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={styles.dropdownTriggerText} numberOfLines={1}>
+                      {loadingHierarchy
+                        ? 'Loading towers...'
+                        : selectedBlock || (propertyHierarchy.length === 0 ? 'No towers in property' : 'Choose Tower / Block')}
+                    </Text>
+                    <ChevronDown size={17} color="#2563EB" />
+                  </TouchableOpacity>
+                  {dropdownOpen === 'tower' && (
+                    <View style={styles.dropdownMenu}>
+                      <ScrollView style={{ maxHeight: 160 }} nestedScrollEnabled>
+                        {propertyHierarchy.length === 0 ? (
+                          <Text style={styles.dropdownEmptyText}>No towers/blocks configured for this apartment.</Text>
+                        ) : (
+                          propertyHierarchy.map((blk) => {
+                            const active = blk.name === selectedBlock;
+                            return (
+                              <TouchableOpacity
+                                key={blk.id}
+                                style={[styles.dropdownItem, active && styles.dropdownItemActive]}
+                                onPress={() => handleSelectTower(blk)}
+                                activeOpacity={0.75}
+                              >
+                                <View style={{ flex: 1 }}>
+                                  <Text style={[styles.dropdownItemTitle, active && styles.dropdownItemTitleActive]}>
+                                    {blk.name}
+                                  </Text>
+                                  <Text style={styles.dropdownItemSub}>
+                                    {blk.floors.length} Floors • {blk.floors.reduce((s, f) => s + f.flats.length, 0)} Flats
+                                  </Text>
+                                </View>
+                                {active && <Check size={16} color="#2563EB" />}
+                              </TouchableOpacity>
+                            );
+                          })
+                        )}
+                      </ScrollView>
+                    </View>
+                  )}
+                </View>
+
+                {/* Step 3: Floor & Flat Matrix Popup Trigger */}
+                <View style={styles.hierarchyStep}>
+                  <Text style={styles.stepLabel}>3. Select Floor & Flat *</Text>
+                  <TouchableOpacity
+                    style={[styles.floorFlatTrigger, currentFloors.length === 0 && { opacity: 0.6 }]}
+                    disabled={currentFloors.length === 0}
+                    onPress={() => {
+                      setDropdownOpen(null);
+                      setFloorFlatPopupOpen(true);
+                    }}
+                    activeOpacity={0.8}
+                  >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+                      <View style={styles.matrixTriggerIcon}>
+                        <Grid3x3 size={17} color="#2563EB" />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.floorFlatTriggerTitle} numberOfLines={1}>
+                          {selectedFlat
+                            ? `${selectedFloor || 'Floor'}  •  Flat ${selectedFlat}`
+                            : 'Tap to open Floor & Flat Grid'}
                         </Text>
-                      </TouchableOpacity>
-                    ))}
-                  </ScrollView>
-                </View>
-
-                <View style={styles.hierarchyStep}>
-                  <Text style={styles.stepLabel}>3. Select Floor</Text>
-                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.horizontalScrollContent}>
-                    {FLOORS.map(flr => (
-                      <TouchableOpacity
-                        key={flr}
-                        style={[styles.pillBtn, selectedFloor === flr && styles.pillBtnActive]}
-                        onPress={() => setSelectedFloor(flr)}
-                        activeOpacity={0.8}
-                      >
-                        <Text style={[styles.pillBtnText, selectedFloor === flr && styles.pillBtnTextActive]}>
-                          {flr}
+                        <Text style={styles.floorFlatTriggerSub} numberOfLines={1}>
+                          {currentFloors.length} Floors • {currentFloors.reduce((s, f) => s + f.flats.length, 0)} Flats in {selectedBlock || 'Tower'}
                         </Text>
-                      </TouchableOpacity>
-                    ))}
-                  </ScrollView>
-                </View>
-
-                <View style={styles.hierarchyStep}>
-                  <Text style={styles.stepLabel}>4. Select Flat / Door</Text>
-                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.horizontalScrollContent}>
-                    {['101', '102', '103', '104', '201', '202', '203', '204', '301', '302'].map(flt => (
-                      <TouchableOpacity
-                        key={flt}
-                        style={[styles.flatPill, selectedFlat === flt && styles.flatPillActive]}
-                        onPress={() => setSelectedFlat(flt)}
-                        activeOpacity={0.8}
-                      >
-                        <Text style={[styles.flatPillText, selectedFlat === flt && styles.flatPillTextActive]}>
-                          Flat {flt}
-                        </Text>
-                      </TouchableOpacity>
-                    ))}
-                  </ScrollView>
+                      </View>
+                    </View>
+                    <View style={styles.openGridBadge}>
+                      <Text style={styles.openGridBadgeText}>Select Flat</Text>
+                    </View>
+                  </TouchableOpacity>
                 </View>
 
                 <View style={styles.linkedResidentBox}>
@@ -1100,9 +1327,135 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
                     <Text style={styles.linkedResidentTitle}>Auto-Linked Resident on Residence App</Text>
                   </View>
                   <Text style={styles.linkedResidentName}>{selectedResident.resident}</Text>
-                  <Text style={styles.linkedResidentPhone}>{selectedResident.phone}</Text>
+                  {selectedResident.phone ? (
+                    <Text style={styles.linkedResidentPhone}>{selectedResident.phone}</Text>
+                  ) : null}
                 </View>
               </View>
+
+              {/* Floor & Flat Row/Column Matrix Popup */}
+              <Modal visible={floorFlatPopupOpen} animationType="fade" transparent>
+                <View style={styles.matrixOverlay}>
+                  <View style={styles.matrixDialog}>
+                    <View style={styles.matrixHeader}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.matrixTitle}>Select Floor & Flat</Text>
+                        <Text style={styles.matrixSubtitle} numberOfLines={1}>
+                          {APARTMENT_NAME} • {selectedBlock}
+                        </Text>
+                      </View>
+                      <TouchableOpacity
+                        onPress={() => {
+                          setFloorFlatPopupOpen(false);
+                          setFlatSearchQuery('');
+                        }}
+                        style={styles.closeBtn}
+                      >
+                        <X size={20} color="#475569" strokeWidth={1.8} />
+                      </TouchableOpacity>
+                    </View>
+
+                    {/* Search & Legend */}
+                    <View style={styles.matrixSearchRow}>
+                      <View style={styles.matrixSearchBox}>
+                        <Search size={15} color="#64748B" />
+                        <TextInput
+                          style={styles.matrixSearchInput}
+                          value={flatSearchQuery}
+                          onChangeText={setFlatSearchQuery}
+                          placeholder="Search floor, flat number, or resident..."
+                          placeholderTextColor="#94A3B8"
+                        />
+                        {flatSearchQuery ? (
+                          <TouchableOpacity onPress={() => setFlatSearchQuery('')}>
+                            <X size={14} color="#64748B" />
+                          </TouchableOpacity>
+                        ) : null}
+                      </View>
+                      <View style={styles.matrixLegendRow}>
+                        <View style={styles.legendItem}>
+                          <View style={[styles.legendDot, { backgroundColor: '#10B981' }]} />
+                          <Text style={styles.legendText}>Occupied</Text>
+                        </View>
+                        <View style={styles.legendItem}>
+                          <View style={[styles.legendDot, { backgroundColor: '#CBD5E1' }]} />
+                          <Text style={styles.legendText}>Vacant</Text>
+                        </View>
+                        <View style={styles.legendItem}>
+                          <View style={[styles.legendDot, { backgroundColor: '#2563EB' }]} />
+                          <Text style={styles.legendText}>Selected</Text>
+                        </View>
+                      </View>
+                    </View>
+
+                    {/* Structured Row (Floors) & Column Grid (Flats per Floor) */}
+                    <ScrollView showsVerticalScrollIndicator contentContainerStyle={styles.matrixScrollContent}>
+                      {currentFloors
+                        .map((flr) => {
+                          const q = flatSearchQuery.trim().toLowerCase();
+                          const matchingFlats = !q
+                            ? flr.flats
+                            : flr.flats.filter(
+                                (flt) =>
+                                  flt.number.toLowerCase().includes(q) ||
+                                  (flt.residentName || '').toLowerCase().includes(q) ||
+                                  flr.name.toLowerCase().includes(q)
+                              );
+                          return { ...flr, flats: matchingFlats };
+                        })
+                        .filter((flr) => flr.flats.length > 0)
+                        .map((flr) => (
+                          <View key={flr.id} style={styles.floorRowCard}>
+                            <View style={styles.floorRowHeader}>
+                              <View style={styles.floorBadge}>
+                                <Layers size={13} color="#1D4ED8" />
+                                <Text style={styles.floorBadgeText}>{flr.name}</Text>
+                              </View>
+                              <Text style={styles.floorUnitCount}>{flr.flats.length} Flats</Text>
+                            </View>
+
+                            <View style={styles.flatColumnsGrid}>
+                              {flr.flats.map((flt) => {
+                                const isSelected = selectedFlat === flt.number && selectedFloor === flr.name;
+                                const isOccupied = (flt.status || '').toLowerCase() === 'occupied' || Boolean(flt.residentName);
+                                return (
+                                  <TouchableOpacity
+                                    key={flt.id}
+                                    style={[
+                                      styles.flatGridCell,
+                                      isOccupied && styles.flatGridCellOccupied,
+                                      isSelected && styles.flatGridCellActive
+                                    ]}
+                                    onPress={() => handleSelectFloorAndFlat(flr.name, flt)}
+                                    activeOpacity={0.8}
+                                  >
+                                    <View style={styles.flatCellTopRow}>
+                                      <Text style={[styles.flatCellNumber, isSelected && styles.flatCellNumberActive]}>
+                                        {flt.number}
+                                      </Text>
+                                      <View
+                                        style={[
+                                          styles.flatCellDot,
+                                          { backgroundColor: isSelected ? '#FFFFFF' : isOccupied ? '#10B981' : '#CBD5E1' }
+                                        ]}
+                                      />
+                                    </View>
+                                    <Text
+                                      style={[styles.flatCellResident, isSelected && styles.flatCellResidentActive]}
+                                      numberOfLines={1}
+                                    >
+                                      {flt.residentName ? flt.residentName.split(' ')[0] : 'Vacant'}
+                                    </Text>
+                                  </TouchableOpacity>
+                                );
+                              })}
+                            </View>
+                          </View>
+                        ))}
+                    </ScrollView>
+                  </View>
+                </View>
+              </Modal>
 
               {entryKind === 'delivery' && (
                 <View style={styles.formGroup}>
@@ -3347,5 +3700,285 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
     color: 'rgba(0, 0, 0, 0.50)',
+  },
+
+  /* Live DB Cascading Dropdowns & Floor/Flat Row-Column Popup */
+  dropdownTrigger: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1.5,
+    borderColor: '#CBD5E1',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    height: 44,
+    gap: 8,
+  },
+  dropdownTriggerText: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#0F172A',
+  },
+  dropdownMenu: {
+    marginTop: 4,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 12,
+    overflow: 'hidden',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.12,
+    shadowRadius: 14,
+    elevation: 6,
+  },
+  dropdownEmptyText: {
+    padding: 12,
+    fontSize: 12,
+    color: '#64748B',
+    textAlign: 'center',
+  },
+  dropdownItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+    gap: 8,
+  },
+  dropdownItemActive: {
+    backgroundColor: '#EFF6FF',
+  },
+  dropdownItemTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#0F172A',
+  },
+  dropdownItemTitleActive: {
+    color: '#1D4ED8',
+  },
+  dropdownItemSub: {
+    fontSize: 11,
+    color: '#64748B',
+    marginTop: 2,
+  },
+  floorFlatTrigger: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1.5,
+    borderColor: '#93C5FD',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    gap: 10,
+  },
+  matrixTriggerIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 9,
+    backgroundColor: '#EFF6FF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  floorFlatTriggerTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  floorFlatTriggerSub: {
+    fontSize: 11,
+    color: '#64748B',
+    marginTop: 2,
+  },
+  openGridBadge: {
+    backgroundColor: '#2563EB',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  openGridBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+
+  matrixOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 16,
+  },
+  matrixDialog: {
+    width: '100%',
+    maxWidth: 680,
+    maxHeight: '88%',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 20,
+    overflow: 'hidden',
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 14 },
+    shadowOpacity: 0.28,
+    shadowRadius: 28,
+    elevation: 16,
+  },
+  matrixHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 18,
+    paddingVertical: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: '#E2E8F0',
+    backgroundColor: '#F8FAFC',
+  },
+  matrixTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  matrixSubtitle: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#2563EB',
+    marginTop: 2,
+  },
+  matrixSearchRow: {
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+    gap: 8,
+  },
+  matrixSearchBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#F1F5F9',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    height: 38,
+    gap: 8,
+  },
+  matrixSearchInput: {
+    flex: 1,
+    fontSize: 13,
+    color: '#0F172A',
+    fontWeight: '600',
+    ...Platform.select({ web: { outlineStyle: 'none' } as any }),
+  },
+  matrixLegendRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+  },
+  legendItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  legendDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  legendText: {
+    fontSize: 11,
+    color: '#64748B',
+    fontWeight: '600',
+  },
+  matrixScrollContent: {
+    padding: 14,
+    gap: 12,
+  },
+  floorRowCard: {
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 14,
+    padding: 12,
+    gap: 10,
+  },
+  floorRowHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  floorBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#DBEAFE',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 8,
+  },
+  floorBadgeText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#1D4ED8',
+  },
+  floorUnitCount: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#64748B',
+  },
+  flatColumnsGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  flatGridCell: {
+    minWidth: 78,
+    flexGrow: 1,
+    flexBasis: '18%',
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1.5,
+    borderColor: '#CBD5E1',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  flatGridCellOccupied: {
+    borderColor: '#A7F3D0',
+    backgroundColor: '#F0FDF4',
+  },
+  flatGridCellActive: {
+    backgroundColor: '#2563EB',
+    borderColor: '#1D4ED8',
+  },
+  flatCellTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 4,
+  },
+  flatCellNumber: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  flatCellNumberActive: {
+    color: '#FFFFFF',
+  },
+  flatCellDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+  },
+  flatCellResident: {
+    fontSize: 10,
+    fontWeight: '600',
+    color: '#64748B',
+    marginTop: 2,
+  },
+  flatCellResidentActive: {
+    color: 'rgba(255, 255, 255, 0.88)',
   },
 });
