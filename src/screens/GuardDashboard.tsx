@@ -253,13 +253,9 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
 
       setFlatsMap(residentLookup);
       setPropertyHierarchy(parsedBlocks);
-
-      const firstBlock = parsedBlocks[0];
-      const firstFloor = firstBlock?.floors?.[0];
-      const firstFlat = firstFloor?.flats?.[0];
-      setSelectedBlock(firstBlock?.name || '');
-      setSelectedFloor(firstFloor?.name || '');
-      setSelectedFlat(firstFlat?.number || '');
+      setSelectedBlock('');
+      setSelectedFloor('');
+      setSelectedFlat('');
     } finally {
       setLoadingHierarchy(false);
     }
@@ -286,10 +282,8 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
           : [];
 
         setPropertiesList(cleanProps);
-        if (cleanProps.length > 0) {
-          setSelectedPropertyId(cleanProps[0].id);
+        if (cleanProps.length > 0 && !APARTMENT_NAME) {
           setApartmentName(cleanProps[0].name);
-          await loadPropertyHierarchy(cleanProps[0].id, cleanProps[0].name);
         }
 
         if (Array.isArray(accessReqs)) {
@@ -427,10 +421,11 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
   const [visitorName, setVisitorName] = useState('');
   const [visitorPhone, setVisitorPhone] = useState('');
   const [vehicleNumber, setVehicleNumber] = useState('');
+  const [selectedPropertyNameModal, setSelectedPropertyNameModal] = useState('');
   const [selectedBlock, setSelectedBlock] = useState('');
   const [selectedFloor, setSelectedFloor] = useState('');
   const [selectedFlat, setSelectedFlat] = useState('');
-  const [dropdownOpen, setDropdownOpen] = useState<'apartment' | 'tower' | null>(null);
+  const [dropdownOpen, setDropdownOpen] = useState<'apartment' | 'tower' | 'floor' | null>(null);
   const [floorFlatPopupOpen, setFloorFlatPopupOpen] = useState(false);
   const [flatSearchQuery, setFlatSearchQuery] = useState('');
   const [capturedPhoto, setCapturedPhoto] = useState<string | null>(null);
@@ -446,37 +441,73 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
 
   const openVisitorModal = (kind: EntryType) => {
     setEntryKind(kind);
-    setVisitorName(kind === 'delivery' ? 'Swiggy Executive' : '');
+    setVisitorName(kind === 'delivery' ? `${selectedCompany} Partner` : '');
     setVisitorPhone('');
     setVehicleNumber('');
     setCapturedPhoto(null);
+    setSelectedPropertyId('');
+    setSelectedPropertyNameModal('');
+    setPropertyHierarchy([]);
+    setSelectedBlock('');
+    setSelectedFloor('');
+    setSelectedFlat('');
+    setDropdownOpen('apartment');
+    setFloorFlatPopupOpen(false);
+    setFlatSearchQuery('');
     setVisitorModalOpen(true);
   };
 
   const handleSnapPhoto = () => {
-    setCapturedPhoto(null);
-    Alert.alert('Camera Upload', 'Live camera photo upload requires device camera permission.');
+    if (Platform.OS === 'web' && typeof document !== 'undefined') {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = 'image/*';
+      input.setAttribute('capture', 'environment');
+      input.onchange = () => {
+        const file = input.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result === 'string') {
+            setCapturedPhoto(reader.result);
+          }
+        };
+        reader.readAsDataURL(file);
+      };
+      input.click();
+      return;
+    }
+    Alert.alert('Camera Upload', 'Please use camera capture on mobile device to attach visitor photo.');
   };
 
   const handleSendRequestToResident = async () => {
-    if (!visitorName.trim()) {
-      Alert.alert('Required', 'Please enter person or rider name.');
+    if (!selectedPropertyId || !selectedBlock || !selectedFloor || !selectedFlat) {
+      Alert.alert('Destination Required *', 'Please complete Apartment, Tower/Block, Floor, and Flat selection.');
       return;
     }
-    if (!selectedPropertyId || !selectedFlat) {
-      Alert.alert('Destination Required', 'Please select Apartment, Tower, Floor, and Flat from the directory.');
+    if (!visitorName.trim()) {
+      Alert.alert('Name Required *', 'Please enter person or rider name.');
+      return;
+    }
+    const cleanPhoneDigits = visitorPhone.replace(/\D/g, '');
+    if (cleanPhoneDigits.length < 10) {
+      Alert.alert('Phone Number Required *', 'Please enter a valid 10-digit mobile phone number.');
+      return;
+    }
+    if (!capturedPhoto) {
+      Alert.alert('Visitor Photo Required *', 'Please capture or upload a live visitor photo.');
       return;
     }
 
     const mapped = FLATS_MAP[selectedFlat] || { resident: '', phone: '' };
     const now = new Date();
     const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    const displayName = entryKind === 'delivery' ? `${selectedCompany} Partner` : visitorName;
+    const displayName = entryKind === 'delivery' ? `${selectedCompany} Partner` : visitorName.trim();
 
     try {
       const created: any = await securityApi.createAccessRequest({
         visitorName: displayName,
-        phone: visitorPhone || undefined,
+        phone: visitorPhone.trim(),
         vehicleNumber: vehicleNumber.trim() ? vehicleNumber.toUpperCase() : undefined,
         purpose: entryKind === 'delivery' ? `${selectedCompany} Delivery` : 'Visitor Arrival',
         category: entryKind === 'delivery' ? 'DELIVERY' : 'VISITOR',
@@ -494,16 +525,16 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
       const newReq: VisitorEntry = {
         id: String(remoteId),
         name: displayName,
-        phone: visitorPhone || undefined,
+        phone: visitorPhone.trim(),
         type: entryKind,
         company: entryKind === 'delivery' ? selectedCompany : undefined,
-        apartmentName: APARTMENT_NAME,
+        apartmentName: selectedPropertyNameModal || APARTMENT_NAME,
         block: selectedBlock,
         floor: selectedFloor,
         flat: selectedFlat,
         residentName: mapped.resident,
         vehicleNo: vehicleNumber.trim() ? vehicleNumber.toUpperCase() : undefined,
-        photoUrl: capturedPhoto || undefined,
+        photoUrl: capturedPhoto,
         status: 'pending',
         requestedAt: timeStr,
         residentApproved: false,
@@ -593,37 +624,44 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
     );
   });
 
-  const currentBlockObj = propertyHierarchy.find(b => b.name === selectedBlock) || propertyHierarchy[0] || null;
+  const currentBlockObj = propertyHierarchy.find(b => b.name === selectedBlock) || null;
   const currentFloors = currentBlockObj?.floors || [];
-  const selectedFlatObj = currentFloors
-    .flatMap(flr => flr.flats)
+  const currentFloorObj = currentFloors.find(flr => flr.name === selectedFloor) || null;
+  const selectedFlatObj = (currentFloorObj?.flats || [])
     .find(flt => flt.number === selectedFlat);
   const selectedResident = selectedFlatObj?.residentName
     ? { resident: selectedFlatObj.residentName, phone: selectedFlatObj.phone || '' }
-    : (FLATS_MAP[selectedFlat] || { resident: selectedFlat ? 'Vacant / No Resident Listed' : 'Select Flat', phone: '' });
+    : (selectedFlat && FLATS_MAP[selectedFlat] ? FLATS_MAP[selectedFlat] : null);
 
   const handleSelectApartment = async (prop: PropertySummary) => {
-    setDropdownOpen(null);
     setSelectedPropertyId(prop.id);
+    setSelectedPropertyNameModal(prop.name);
     setApartmentName(prop.name);
     setSelectedBlock('');
     setSelectedFloor('');
     setSelectedFlat('');
+    setDropdownOpen('tower');
     await loadPropertyHierarchy(prop.id, prop.name);
   };
 
   const handleSelectTower = (block: BlockItem) => {
-    setDropdownOpen(null);
     setSelectedBlock(block.name);
-    const firstFloor = block.floors?.[0];
-    const firstFlat = firstFloor?.flats?.[0];
-    setSelectedFloor(firstFloor?.name || '');
-    setSelectedFlat(firstFlat?.number || '');
+    setSelectedFloor('');
+    setSelectedFlat('');
+    setDropdownOpen('floor');
   };
 
-  const handleSelectFloorAndFlat = (floorName: string, flatObj: FlatItem) => {
-    setSelectedFloor(floorName);
-    setSelectedFlat(flatObj.number);
+  const handleSelectFloor = (flr: FloorItem) => {
+    setSelectedFloor(flr.name);
+    setSelectedFlat('');
+    setDropdownOpen(null);
+    setFlatSearchQuery('');
+    setFloorFlatPopupOpen(true);
+  };
+
+  const handleSelectFlat = (flt: FlatItem, floorName?: string) => {
+    if (floorName) setSelectedFloor(floorName);
+    setSelectedFlat(flt.number);
     setFloorFlatPopupOpen(false);
     setFlatSearchQuery('');
   };
@@ -719,7 +757,7 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
                   <KeyRound size={22} color="#2563EB" strokeWidth={2} />
                 </View>
                 <Text style={styles.otpHeading}>Enter 6-Digit OTP</Text>
-                <Text style={styles.otpSubtitle}>Resident invite pass from Bee Property app</Text>
+                
               </View>
 
               {/* 6 Digit Display Boxes */}
@@ -1111,7 +1149,7 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
             <View style={styles.sheetHeader}>
               <View>
                 <Text style={styles.sheetTitle}>Scan QR Code</Text>
-                <Text style={styles.sheetSub}>Align resident guest QR code within frame</Text>
+              
               </View>
               <TouchableOpacity onPress={() => setScanModalOpen(false)} style={styles.closeBtn}>
                 <X size={20} color="#475569" strokeWidth={1.75} />
@@ -1186,31 +1224,40 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
                 </TouchableOpacity>
               </View>
 
-              {/* 3-Step Live DB Cascading Selector */}
+              {/* 4-Step Live DB Cascading Flow (Apartment -> Block/Tower -> Floor -> Flat) */}
               <View style={styles.hierarchyCard}>
                 <View style={styles.hierarchyTitleRow}>
                   <Building size={16} color="#2563EB" strokeWidth={1.75} />
-                  <Text style={styles.hierarchyTitle}>DESTINATION FLAT HIERARCHY (LIVE DB)</Text>
+                  <Text style={styles.hierarchyTitle}>DESTINATION FLAT HIERARCHY</Text>
                 </View>
 
                 {/* Step 1: Apartment Dropdown */}
                 <View style={styles.hierarchyStep}>
-                  <Text style={styles.stepLabel}>1. Select Apartment *</Text>
+                  <Text style={styles.stepLabel}>
+                    1. Apartment <Text style={styles.requiredAsterisk}>*</Text>
+                  </Text>
                   <TouchableOpacity
-                    style={styles.dropdownTrigger}
+                    style={[styles.dropdownTrigger, dropdownOpen === 'apartment' && styles.dropdownTriggerActive]}
                     onPress={() => setDropdownOpen(prev => (prev === 'apartment' ? null : 'apartment'))}
                     activeOpacity={0.8}
                   >
-                    <Text style={styles.dropdownTriggerText} numberOfLines={1}>
-                      {APARTMENT_NAME || (propertiesList.length === 0 ? 'Loading apartments...' : 'Choose Apartment')}
+                    <Text
+                      style={[styles.dropdownTriggerText, !selectedPropertyId && styles.dropdownPlaceholderText]}
+                      numberOfLines={1}
+                    >
+                      {selectedPropertyId
+                        ? selectedPropertyNameModal || APARTMENT_NAME
+                        : propertiesList.length === 0
+                          ? 'Loading apartments...'
+                          : 'Select Apartment...'}
                     </Text>
                     <ChevronDown size={17} color="#2563EB" />
                   </TouchableOpacity>
                   {dropdownOpen === 'apartment' && (
                     <View style={styles.dropdownMenu}>
-                      <ScrollView style={{ maxHeight: 170 }} nestedScrollEnabled>
+                      <ScrollView style={{ maxHeight: 175 }} nestedScrollEnabled>
                         {propertiesList.length === 0 ? (
-                          <Text style={styles.dropdownEmptyText}>No apartments found in SQL database.</Text>
+                          <Text style={styles.dropdownEmptyText}>No apartments found in database.</Text>
                         ) : (
                           propertiesList.map((prop) => {
                             const active = prop.id === selectedPropertyId;
@@ -1239,27 +1286,38 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
                   )}
                 </View>
 
-                {/* Step 2: Tower / Block Dropdown */}
+                {/* Step 2: Block / Tower Dropdown */}
                 <View style={styles.hierarchyStep}>
-                  <Text style={styles.stepLabel}>2. Select Tower / Block *</Text>
+                  <Text style={styles.stepLabel}>
+                    2. Block / Tower <Text style={styles.requiredAsterisk}>*</Text>
+                  </Text>
                   <TouchableOpacity
-                    style={[styles.dropdownTrigger, !selectedPropertyId && { opacity: 0.6 }]}
+                    style={[
+                      styles.dropdownTrigger,
+                      dropdownOpen === 'tower' && styles.dropdownTriggerActive,
+                      !selectedPropertyId && { opacity: 0.55 }
+                    ]}
                     disabled={!selectedPropertyId || loadingHierarchy}
                     onPress={() => setDropdownOpen(prev => (prev === 'tower' ? null : 'tower'))}
                     activeOpacity={0.8}
                   >
-                    <Text style={styles.dropdownTriggerText} numberOfLines={1}>
+                    <Text
+                      style={[styles.dropdownTriggerText, !selectedBlock && styles.dropdownPlaceholderText]}
+                      numberOfLines={1}
+                    >
                       {loadingHierarchy
                         ? 'Loading towers...'
-                        : selectedBlock || (propertyHierarchy.length === 0 ? 'No towers in property' : 'Choose Tower / Block')}
+                        : selectedBlock || (selectedPropertyId ? 'Select Block / Tower...' : 'Select Apartment first')}
                     </Text>
                     <ChevronDown size={17} color="#2563EB" />
                   </TouchableOpacity>
                   {dropdownOpen === 'tower' && (
                     <View style={styles.dropdownMenu}>
-                      <ScrollView style={{ maxHeight: 160 }} nestedScrollEnabled>
+                      <ScrollView style={{ maxHeight: 170 }} nestedScrollEnabled>
                         {propertyHierarchy.length === 0 ? (
-                          <Text style={styles.dropdownEmptyText}>No towers/blocks configured for this apartment.</Text>
+                          <Text style={styles.dropdownEmptyText}>
+                            {loadingHierarchy ? 'Loading towers from database...' : 'No blocks/towers found for this apartment.'}
+                          </Text>
                         ) : (
                           propertyHierarchy.map((blk) => {
                             const active = blk.name === selectedBlock;
@@ -1288,14 +1346,72 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
                   )}
                 </View>
 
-                {/* Step 3: Floor & Flat Matrix Popup Trigger */}
+                {/* Step 3: Floor Selector Dropdown (Row & Column Grid) */}
                 <View style={styles.hierarchyStep}>
-                  <Text style={styles.stepLabel}>3. Select Floor & Flat *</Text>
+                  <Text style={styles.stepLabel}>
+                    3. Floor <Text style={styles.requiredAsterisk}>*</Text>
+                  </Text>
                   <TouchableOpacity
-                    style={[styles.floorFlatTrigger, currentFloors.length === 0 && { opacity: 0.6 }]}
-                    disabled={currentFloors.length === 0}
+                    style={[
+                      styles.dropdownTrigger,
+                      dropdownOpen === 'floor' && styles.dropdownTriggerActive,
+                      !selectedBlock && { opacity: 0.55 }
+                    ]}
+                    disabled={!selectedBlock}
+                    onPress={() => setDropdownOpen(prev => (prev === 'floor' ? null : 'floor'))}
+                    activeOpacity={0.8}
+                  >
+                    <Text
+                      style={[styles.dropdownTriggerText, !selectedFloor && styles.dropdownPlaceholderText]}
+                      numberOfLines={1}
+                    >
+                      {selectedFloor || (selectedBlock ? 'Select Floor...' : 'Select Block / Tower first')}
+                    </Text>
+                    <ChevronDown size={17} color="#2563EB" />
+                  </TouchableOpacity>
+                  {dropdownOpen === 'floor' && (
+                    <View style={styles.dropdownMenu}>
+                      <ScrollView style={{ maxHeight: 190 }} nestedScrollEnabled>
+                        {currentFloors.length === 0 ? (
+                          <Text style={styles.dropdownEmptyText}>No floors found in {selectedBlock}.</Text>
+                        ) : (
+                          <View style={styles.floorPickerGrid}>
+                            {currentFloors.map((flr) => {
+                              const active = flr.name === selectedFloor;
+                              return (
+                                <TouchableOpacity
+                                  key={flr.id}
+                                  style={[styles.floorGridCell, active && styles.floorGridCellActive]}
+                                  onPress={() => handleSelectFloor(flr)}
+                                  activeOpacity={0.8}
+                                >
+                                  <Text style={[styles.floorGridCellTitle, active && styles.floorGridCellTitleActive]}>
+                                    {flr.name}
+                                  </Text>
+                                  <Text style={[styles.floorGridCellSub, active && styles.floorGridCellSubActive]}>
+                                    {flr.flats.length} Flats
+                                  </Text>
+                                </TouchableOpacity>
+                              );
+                            })}
+                          </View>
+                        )}
+                      </ScrollView>
+                    </View>
+                  )}
+                </View>
+
+                {/* Step 4: Flat Selector (Row & Column Matrix Popup) */}
+                <View style={styles.hierarchyStep}>
+                  <Text style={styles.stepLabel}>
+                    4. Flat / Door <Text style={styles.requiredAsterisk}>*</Text>
+                  </Text>
+                  <TouchableOpacity
+                    style={[styles.floorFlatTrigger, !selectedFloor && { opacity: 0.55 }]}
+                    disabled={!selectedFloor}
                     onPress={() => {
                       setDropdownOpen(null);
+                      setFlatSearchQuery('');
                       setFloorFlatPopupOpen(true);
                     }}
                     activeOpacity={0.8}
@@ -1305,43 +1421,50 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
                         <Grid3x3 size={17} color="#2563EB" />
                       </View>
                       <View style={{ flex: 1 }}>
-                        <Text style={styles.floorFlatTriggerTitle} numberOfLines={1}>
-                          {selectedFlat
-                            ? `${selectedFloor || 'Floor'}  •  Flat ${selectedFlat}`
-                            : 'Tap to open Floor & Flat Grid'}
+                        <Text
+                          style={[styles.floorFlatTriggerTitle, !selectedFlat && styles.dropdownPlaceholderText]}
+                          numberOfLines={1}
+                        >
+                          {selectedFlat ? `Flat ${selectedFlat}` : selectedFloor ? `Select Flat in ${selectedFloor}...` : 'Select Floor first'}
                         </Text>
                         <Text style={styles.floorFlatTriggerSub} numberOfLines={1}>
-                          {currentFloors.length} Floors • {currentFloors.reduce((s, f) => s + f.flats.length, 0)} Flats in {selectedBlock || 'Tower'}
+                          {currentFloorObj
+                            ? `${currentFloorObj.flats.length} Flats available on ${currentFloorObj.name}`
+                            : 'Choose Apartment, Tower & Floor first'}
                         </Text>
                       </View>
                     </View>
                     <View style={styles.openGridBadge}>
-                      <Text style={styles.openGridBadgeText}>Select Flat</Text>
+                      <Text style={styles.openGridBadgeText}>{selectedFlat ? 'Edit Flat' : 'Select Flat'}</Text>
                     </View>
                   </TouchableOpacity>
                 </View>
 
-                <View style={styles.linkedResidentBox}>
-                  <View style={styles.linkedResidentHeader}>
-                    <User size={14} color="#059669" strokeWidth={1.75} />
-                    <Text style={styles.linkedResidentTitle}>Auto-Linked Resident on Residence App</Text>
+                {selectedFlat && selectedResident ? (
+                  <View style={styles.linkedResidentBox}>
+                    <View style={styles.linkedResidentHeader}>
+                      <User size={14} color="#059669" strokeWidth={1.75} />
+                      <Text style={styles.linkedResidentTitle}>Auto-Linked Resident on Residence App</Text>
+                    </View>
+                    <Text style={styles.linkedResidentName}>{selectedResident.resident}</Text>
+                    {selectedResident.phone ? (
+                      <Text style={styles.linkedResidentPhone}>{selectedResident.phone}</Text>
+                    ) : null}
                   </View>
-                  <Text style={styles.linkedResidentName}>{selectedResident.resident}</Text>
-                  {selectedResident.phone ? (
-                    <Text style={styles.linkedResidentPhone}>{selectedResident.phone}</Text>
-                  ) : null}
-                </View>
+                ) : null}
               </View>
 
-              {/* Floor & Flat Row/Column Matrix Popup */}
+              {/* Step 4 Popup: Uniform Row & Column Flat Matrix */}
               <Modal visible={floorFlatPopupOpen} animationType="fade" transparent>
                 <View style={styles.matrixOverlay}>
                   <View style={styles.matrixDialog}>
                     <View style={styles.matrixHeader}>
                       <View style={{ flex: 1 }}>
-                        <Text style={styles.matrixTitle}>Select Floor & Flat</Text>
+                        <Text style={styles.matrixTitle}>
+                          Select Flat — {selectedFloor || 'Floor'}
+                        </Text>
                         <Text style={styles.matrixSubtitle} numberOfLines={1}>
-                          {APARTMENT_NAME} • {selectedBlock}
+                          {selectedPropertyNameModal || APARTMENT_NAME} • {selectedBlock}
                         </Text>
                       </View>
                       <TouchableOpacity
@@ -1355,7 +1478,7 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
                       </TouchableOpacity>
                     </View>
 
-                    {/* Search & Legend */}
+                    {/* Search Bar & Quick Floor Switcher */}
                     <View style={styles.matrixSearchRow}>
                       <View style={styles.matrixSearchBox}>
                         <Search size={15} color="#64748B" />
@@ -1363,7 +1486,7 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
                           style={styles.matrixSearchInput}
                           value={flatSearchQuery}
                           onChangeText={setFlatSearchQuery}
-                          placeholder="Search floor, flat number, or resident..."
+                          placeholder="Search flat number or resident..."
                           placeholderTextColor="#94A3B8"
                         />
                         {flatSearchQuery ? (
@@ -1372,25 +1495,32 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
                           </TouchableOpacity>
                         ) : null}
                       </View>
-                      <View style={styles.matrixLegendRow}>
-                        <View style={styles.legendItem}>
-                          <View style={[styles.legendDot, { backgroundColor: '#10B981' }]} />
-                          <Text style={styles.legendText}>Occupied</Text>
-                        </View>
-                        <View style={styles.legendItem}>
-                          <View style={[styles.legendDot, { backgroundColor: '#CBD5E1' }]} />
-                          <Text style={styles.legendText}>Vacant</Text>
-                        </View>
-                        <View style={styles.legendItem}>
-                          <View style={[styles.legendDot, { backgroundColor: '#2563EB' }]} />
-                          <Text style={styles.legendText}>Selected</Text>
-                        </View>
-                      </View>
+                      {currentFloors.length > 1 && (
+                        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, paddingTop: 4 }}>
+                          {currentFloors.map((flr) => {
+                            const active = flr.name === selectedFloor;
+                            return (
+                              <TouchableOpacity
+                                key={flr.id}
+                                style={[styles.floorSwitchTab, active && styles.floorSwitchTabActive]}
+                                onPress={() => {
+                                  setSelectedFloor(flr.name);
+                                  setSelectedFlat('');
+                                }}
+                              >
+                                <Text style={[styles.floorSwitchTabText, active && styles.floorSwitchTabTextActive]}>
+                                  {flr.name}
+                                </Text>
+                              </TouchableOpacity>
+                            );
+                          })}
+                        </ScrollView>
+                      )}
                     </View>
 
-                    {/* Structured Row (Floors) & Column Grid (Flats per Floor) */}
+                    {/* Clean Uniform Row & Column Grid of Flats */}
                     <ScrollView showsVerticalScrollIndicator contentContainerStyle={styles.matrixScrollContent}>
-                      {currentFloors
+                      {(currentFloorObj ? [currentFloorObj] : currentFloors)
                         .map((flr) => {
                           const q = flatSearchQuery.trim().toLowerCase();
                           const matchingFlats = !q
@@ -1398,8 +1528,7 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
                             : flr.flats.filter(
                                 (flt) =>
                                   flt.number.toLowerCase().includes(q) ||
-                                  (flt.residentName || '').toLowerCase().includes(q) ||
-                                  flr.name.toLowerCase().includes(q)
+                                  (flt.residentName || '').toLowerCase().includes(q)
                               );
                           return { ...flr, flats: matchingFlats };
                         })
@@ -1426,20 +1555,12 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
                                       isOccupied && styles.flatGridCellOccupied,
                                       isSelected && styles.flatGridCellActive
                                     ]}
-                                    onPress={() => handleSelectFloorAndFlat(flr.name, flt)}
+                                    onPress={() => handleSelectFlat(flt, flr.name)}
                                     activeOpacity={0.8}
                                   >
-                                    <View style={styles.flatCellTopRow}>
-                                      <Text style={[styles.flatCellNumber, isSelected && styles.flatCellNumberActive]}>
-                                        {flt.number}
-                                      </Text>
-                                      <View
-                                        style={[
-                                          styles.flatCellDot,
-                                          { backgroundColor: isSelected ? '#FFFFFF' : isOccupied ? '#10B981' : '#CBD5E1' }
-                                        ]}
-                                      />
-                                    </View>
+                                    <Text style={[styles.flatCellNumber, isSelected && styles.flatCellNumberActive]}>
+                                      {flt.number}
+                                    </Text>
                                     <Text
                                       style={[styles.flatCellResident, isSelected && styles.flatCellResidentActive]}
                                       numberOfLines={1}
@@ -1488,7 +1609,9 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
               )}
 
               <View style={styles.formGroup}>
-                <Text style={styles.formLabel}>PERSON / RIDER NAME *</Text>
+                <Text style={styles.formLabel}>
+                  PERSON / RIDER NAME <Text style={styles.requiredAsterisk}>*</Text>
+                </Text>
                 <TextInput
                   style={styles.formInput}
                   placeholder="e.g. Ramesh Singh"
@@ -1500,14 +1623,17 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
 
               <View style={styles.formRow}>
                 <View style={[styles.formGroup, { flex: 1, marginRight: 8 }]}>
-                  <Text style={styles.formLabel}>PHONE (OPTIONAL)</Text>
+                  <Text style={styles.formLabel}>
+                    PHONE NUMBER <Text style={styles.requiredAsterisk}>*</Text>
+                  </Text>
                   <TextInput
                     style={styles.formInput}
-                    placeholder="98765 00000"
+                    placeholder="Enter 10-digit phone"
                     placeholderTextColor="#94A3B8"
                     keyboardType="phone-pad"
+                    maxLength={10}
                     value={visitorPhone}
-                    onChangeText={setVisitorPhone}
+                    onChangeText={(t) => setVisitorPhone(t.replace(/\D/g, '').slice(0, 10))}
                   />
                 </View>
 
@@ -1525,7 +1651,9 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
               </View>
 
               <View style={styles.formGroup}>
-                <Text style={styles.formLabel}>SECURITY PHOTO AUDIT</Text>
+                <Text style={styles.formLabel}>
+                  VISITOR PHOTO <Text style={styles.requiredAsterisk}>*</Text>
+                </Text>
                 <View style={styles.photoCaptureRow}>
                   <TouchableOpacity 
                     style={styles.cameraBtn} 
@@ -1533,7 +1661,7 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
                     activeOpacity={0.8}
                   >
                     <Camera size={18} color="#2563EB" strokeWidth={1.75} />
-                    <Text style={styles.cameraBtnText}>Take Live Photo</Text>
+                    <Text style={styles.cameraBtnText}>{capturedPhoto ? 'Retake Photo' : 'Capture / Upload Photo'}</Text>
                   </TouchableOpacity>
 
                   {capturedPhoto ? (
@@ -1542,7 +1670,7 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
                       <Text style={styles.photoCapturedLabel}>Captured</Text>
                     </View>
                   ) : (
-                    <Text style={styles.photoOptionalNote}>Optional photo verification</Text>
+                    <Text style={[styles.photoOptionalNote, { color: '#EF4444' }]}>Photo is required *</Text>
                   )}
                 </View>
               </View>
@@ -3935,15 +4063,15 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   flatGridCell: {
-    minWidth: 78,
-    flexGrow: 1,
-    flexBasis: '18%',
+    width: '23%',
+    minWidth: 74,
+    flexGrow: 0,
     backgroundColor: '#FFFFFF',
     borderWidth: 1.5,
     borderColor: '#CBD5E1',
     borderRadius: 10,
     paddingHorizontal: 10,
-    paddingVertical: 8,
+    paddingVertical: 9,
   },
   flatGridCellOccupied: {
     borderColor: '#A7F3D0',
@@ -3952,6 +4080,76 @@ const styles = StyleSheet.create({
   flatGridCellActive: {
     backgroundColor: '#2563EB',
     borderColor: '#1D4ED8',
+  },
+  requiredAsterisk: {
+    color: '#EF4444',
+    fontWeight: '800',
+  },
+  dropdownTriggerActive: {
+    borderColor: '#2563EB',
+    backgroundColor: '#EFF6FF',
+  },
+  dropdownPlaceholderText: {
+    color: '#94A3B8',
+    fontWeight: '600',
+  },
+  floorPickerGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    padding: 10,
+  },
+  floorGridCell: {
+    width: '31%',
+    minWidth: 84,
+    flexGrow: 0,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1.5,
+    borderColor: '#CBD5E1',
+    borderRadius: 10,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+  },
+  floorGridCellActive: {
+    backgroundColor: '#2563EB',
+    borderColor: '#1D4ED8',
+  },
+  floorGridCellTitle: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  floorGridCellTitleActive: {
+    color: '#FFFFFF',
+  },
+  floorGridCellSub: {
+    fontSize: 10,
+    fontWeight: '600',
+    color: '#64748B',
+    marginTop: 2,
+  },
+  floorGridCellSubActive: {
+    color: 'rgba(255,255,255,0.85)',
+  },
+  floorSwitchTab: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
+    backgroundColor: '#F1F5F9',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  floorSwitchTabActive: {
+    backgroundColor: '#2563EB',
+    borderColor: '#1D4ED8',
+  },
+  floorSwitchTabText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#334155',
+  },
+  floorSwitchTabTextActive: {
+    color: '#FFFFFF',
   },
   flatCellTopRow: {
     flexDirection: 'row',
