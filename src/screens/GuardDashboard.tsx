@@ -64,9 +64,9 @@ interface VisitorEntry {
   residentApproved: boolean;
 }
 
-const DEFAULT_APARTMENT_NAME = 'Bee Property';
-const DEFAULT_BLOCKS = ['Block A', 'Block B', 'Block C'];
-const DEFAULT_FLOORS = ['Floor 1', 'Floor 2', 'Floor 3', 'Floor 4'];
+const DEFAULT_APARTMENT_NAME = '';
+const DEFAULT_BLOCKS: string[] = [];
+const DEFAULT_FLOORS: string[] = [];
 
 const DELIVERY_COMPANIES = [
   { name: 'Swiggy', color: '#FC8019', bg: '#FFF7ED', border: '#FDBA74' },
@@ -173,18 +173,18 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
           if (flrSet.size > 0) setFloors(Array.from(flrSet));
         }
 
-        if (Array.isArray(accessReqs) && accessReqs.length > 0) {
+        if (Array.isArray(accessReqs)) {
           setEntries((accessReqs as any[]).map((a, idx) => ({
-            id: String(a.id || idx + 1),
+            id: String(a.id || a.publicId || idx + 1),
             name: a.visitorName || a.name || 'Visitor',
             phone: a.visitorPhone || a.phone || '',
             type: a.purpose === 'Delivery' ? 'delivery' : 'visitor',
             company: a.company || undefined,
             apartmentName: firstProp?.name || DEFAULT_APARTMENT_NAME,
-            block: a.blockName || 'Block A',
-            floor: a.floorName || 'Floor 1',
+            block: a.blockName || '',
+            floor: a.floorName || '',
             flat: String(a.flatNumber || a.unit || ''),
-            residentName: a.residentName || 'Resident',
+            residentName: a.residentName || '',
             vehicleNo: a.vehicleNumber || undefined,
             status: a.status === 'CheckedIn' ? 'in' : a.status === 'CheckedOut' ? 'out' : 'pending',
             requestedAt: a.createdAt ? new Date(a.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '',
@@ -332,11 +332,8 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
   };
 
   const handleSnapPhoto = () => {
-    const sampleAvatars = [
-      'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=200&auto=format&fit=crop&q=60',
-      'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=200&auto=format&fit=crop&q=60',
-    ];
-    setCapturedPhoto(sampleAvatars[Math.floor(Math.random() * sampleAvatars.length)]);
+    setCapturedPhoto(null);
+    Alert.alert('Camera Upload', 'Live camera photo upload requires device camera permission.');
   };
 
   const handleSendRequestToResident = async () => {
@@ -345,12 +342,11 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
       return;
     }
 
-    const mapped = FLATS_MAP[selectedFlat] || { resident: 'Resident', phone: '' };
+    const mapped = FLATS_MAP[selectedFlat] || { resident: '', phone: '' };
     const now = new Date();
     const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const displayName = entryKind === 'delivery' ? `${selectedCompany} Partner` : visitorName;
 
-    let remoteId = nextId();
     try {
       const created: any = await securityApi.createAccessRequest({
         visitorName: displayName,
@@ -358,64 +354,63 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
         vehicleNumber: vehicleNumber.trim() ? vehicleNumber.toUpperCase() : undefined,
         purpose: entryKind === 'delivery' ? `${selectedCompany} Delivery` : 'Visitor Arrival',
         category: entryKind === 'delivery' ? 'DELIVERY' : 'VISITOR',
-        flatNumber: selectedFlat || '101',
+        flatNumber: selectedFlat || '',
         gateId: 'Main Gate'
       });
-      if (created?.publicId || created?._id) {
-        remoteId = created.publicId || created._id;
+
+      const remoteId = created?.publicId || created?._id || created?.id;
+      if (!remoteId) {
+        Alert.alert('Request Failed', 'Server did not return a valid access request ID.');
+        return;
       }
-    } catch {
-      // keep local entry visible if offline
+
+      const newReq: VisitorEntry = {
+        id: String(remoteId),
+        name: displayName,
+        phone: visitorPhone || undefined,
+        type: entryKind,
+        company: entryKind === 'delivery' ? selectedCompany : undefined,
+        apartmentName: APARTMENT_NAME,
+        block: selectedBlock,
+        floor: selectedFloor,
+        flat: selectedFlat,
+        residentName: mapped.resident,
+        vehicleNo: vehicleNumber.trim() ? vehicleNumber.toUpperCase() : undefined,
+        photoUrl: capturedPhoto || undefined,
+        status: 'pending',
+        requestedAt: timeStr,
+        residentApproved: false,
+      };
+
+      setEntries(prev => [newReq, ...prev]);
+      setVisitorModalOpen(false);
+      setActiveQueue('pending');
+    } catch (err: any) {
+      Alert.alert('Request Failed', err?.message || 'Unable to send gate permission request to server.');
     }
-
-    const newReq: VisitorEntry = {
-      id: remoteId,
-      name: displayName,
-      phone: visitorPhone || undefined,
-      type: entryKind,
-      company: entryKind === 'delivery' ? selectedCompany : undefined,
-      apartmentName: APARTMENT_NAME,
-      block: selectedBlock,
-      floor: selectedFloor,
-      flat: selectedFlat,
-      residentName: mapped.resident,
-      vehicleNo: vehicleNumber.trim() ? vehicleNumber.toUpperCase() : undefined,
-      photoUrl: capturedPhoto || undefined,
-      status: 'pending',
-      requestedAt: timeStr,
-      residentApproved: false,
-    };
-
-    setEntries(prev => [newReq, ...prev]);
-    setVisitorModalOpen(false);
-    setActiveQueue('pending');
   };
 
   const handleAllowIn = async (id: string) => {
-    if (!id.startsWith('req_')) {
-      try {
-        await securityApi.checkInVisitor(id, { gateId: 'Main Gate' });
-      } catch {
-        // fallback gracefully if request still awaiting approval or not yet issued GP- pass
-      }
+    try {
+      await securityApi.checkInVisitor(id, { gateId: 'Main Gate' });
+      const now = new Date();
+      const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      setEntries(prev => prev.map(item => item.id === id ? { ...item, status: 'in', entryTime: timeStr, residentApproved: true } : item));
+      setActiveQueue('in');
+    } catch (err: any) {
+      Alert.alert('Entry Denied', err?.message || 'Could not record check-in in database.');
     }
-    const now = new Date();
-    const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    setEntries(prev => prev.map(item => item.id === id ? { ...item, status: 'in', entryTime: timeStr, residentApproved: true } : item));
-    setActiveQueue('in');
   };
 
   const handleMarkOut = async (id: string) => {
-    if (!id.startsWith('req_')) {
-      try {
-        await securityApi.checkOutVisitor(id, { gateId: 'Main Gate' });
-      } catch {
-        // ignore if local-only
-      }
+    try {
+      await securityApi.checkOutVisitor(id, { gateId: 'Main Gate' });
+      const now = new Date();
+      const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      setEntries(prev => prev.map(item => item.id === id ? { ...item, status: 'out', exitTime: timeStr } : item));
+    } catch (err: any) {
+      Alert.alert('Exit Failed', err?.message || 'Could not record check-out in database.');
     }
-    const now = new Date();
-    const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    setEntries(prev => prev.map(item => item.id === id ? { ...item, status: 'out', exitTime: timeStr } : item));
   };
 
   const handleAddVehicle = () => {
@@ -642,16 +637,16 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
                   </TouchableOpacity>
                 ))}
                 
-                {/* Demo Auto-fill Key */}
+                {/* Clear Dialpad Key */}
                 <TouchableOpacity 
                   style={[styles.dialKey, styles.dialKeySpecial]} 
                   onPress={() => {
-                    setOtpDigits('849210');
-                    triggerValidation('849210');
+                    setOtpDigits('');
+                    setValidatedPass(null);
                   }}
                   activeOpacity={0.7}
                 >
-                  <Text style={styles.dialKeySpecialText}>Demo</Text>
+                  <Text style={styles.dialKeySpecialText}>Clear</Text>
                 </TouchableOpacity>
 
                 <TouchableOpacity 
