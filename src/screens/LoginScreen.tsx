@@ -433,7 +433,7 @@ const styles = StyleSheet.create({
   },
   formTitle: {
     fontSize: 25,
-    fontWeight: '800',
+    fontWeight: '700',
     color: '#0F172A',
     letterSpacing: -0.4,
     marginBottom: 22,
