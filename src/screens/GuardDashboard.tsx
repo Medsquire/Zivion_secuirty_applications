@@ -95,6 +95,8 @@ interface VisitorEntry {
   entryTime?: string;
   exitTime?: string;
   residentApproved: boolean;
+  residentRejected?: boolean;
+  passPublicId?: string;
 }
 
 const DEFAULT_APARTMENT_NAME = '';
@@ -261,8 +263,63 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
     }
   };
 
+  const mapAccessRequests = (accessReqs: any[], cleanProps: PropertySummary[]): VisitorEntry[] => {
+    if (!Array.isArray(accessReqs)) return [];
+    return accessReqs.map((a, idx) => {
+      const issuedPass = a.issuedPassId && typeof a.issuedPassId === 'object' ? a.issuedPassId : null;
+      const rawStatus = String(a.status || '').toUpperCase();
+      const passStatus = String(issuedPass?.status || '').toUpperCase();
+      const checkedOut = Boolean(issuedPass?.checkedOutAt || rawStatus === 'CHECKEDOUT' || a.status === 'CheckedOut');
+      const checkedIn = !checkedOut && Boolean(issuedPass?.checkedInAt || passStatus === 'USED' || rawStatus === 'CHECKEDIN' || a.status === 'CheckedIn');
+      const residentApproved = Boolean(
+        a.residentApproved ||
+        a.approval?.status === 'APPROVED' ||
+        rawStatus === 'APPROVED' ||
+        rawStatus === 'ISSUED'
+      );
+      const residentRejected = Boolean(a.approval?.status === 'REJECTED' || rawStatus === 'REJECTED');
+      return {
+        id: String(a.id || a.publicId || idx + 1),
+        name: a.visitorName || a.visitor?.name || a.name || 'Visitor',
+        phone: a.visitorPhone || a.visitor?.phone || a.phone || '',
+        type: (a.purpose || a.visitor?.purpose || a.requestType || '').toUpperCase().includes('DELIVERY') ? 'delivery' : 'visitor',
+        company: a.company || a.visitor?.organization || undefined,
+        apartmentName: a.apartmentName || cleanProps[0]?.name || DEFAULT_APARTMENT_NAME,
+        block: a.blockName || '',
+        floor: a.floorName || '',
+        flat: String(a.flatNumber || a.unit || ''),
+        residentName: a.residentName || a.requestedBy?.name || '',
+        vehicleNo: a.vehicleNumber || a.visitor?.vehicleNumber || undefined,
+        photoUrl: a.visitor?.photoUrl || a.photoUrl || undefined,
+        status: checkedOut ? 'out' : checkedIn ? 'in' : 'pending',
+        requestedAt: a.createdAt ? new Date(a.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '',
+        entryTime: issuedPass?.checkedInAt
+          ? new Date(issuedPass.checkedInAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+          : undefined,
+        exitTime: issuedPass?.checkedOutAt
+          ? new Date(issuedPass.checkedOutAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+          : undefined,
+        residentApproved,
+        residentRejected,
+        passPublicId: issuedPass?.publicId ? String(issuedPass.publicId) : undefined
+      };
+    });
+  };
+
   useEffect(() => {
     let cancelled = false;
+    let cachedProps: PropertySummary[] = [];
+
+    const syncAccessRequests = async () => {
+      try {
+        const accessReqs = await securityApi.getAccessRequests().catch(() => null);
+        if (cancelled || !Array.isArray(accessReqs)) return;
+        setEntries(mapAccessRequests(accessReqs, cachedProps));
+      } catch {
+        // ignore background poll errors
+      }
+    };
+
     (async () => {
       try {
         const [propsList, accessReqs] = await Promise.all([
@@ -281,34 +338,25 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
             }))
           : [];
 
+        cachedProps = cleanProps;
         setPropertiesList(cleanProps);
         if (cleanProps.length > 0 && !APARTMENT_NAME) {
           setApartmentName(cleanProps[0].name);
         }
 
         if (Array.isArray(accessReqs)) {
-          setEntries((accessReqs as any[]).map((a, idx) => ({
-            id: String(a.id || a.publicId || idx + 1),
-            name: a.visitorName || a.visitor?.name || a.name || 'Visitor',
-            phone: a.visitorPhone || a.visitor?.phone || a.phone || '',
-            type: (a.purpose || a.visitor?.purpose || a.requestType || '').toUpperCase().includes('DELIVERY') ? 'delivery' : 'visitor',
-            company: a.company || a.visitor?.organization || undefined,
-            apartmentName: a.apartmentName || cleanProps[0]?.name || DEFAULT_APARTMENT_NAME,
-            block: a.blockName || '',
-            floor: a.floorName || '',
-            flat: String(a.flatNumber || a.unit || ''),
-            residentName: a.residentName || a.requestedBy?.name || '',
-            vehicleNo: a.vehicleNumber || a.visitor?.vehicleNumber || undefined,
-            status: a.status === 'CheckedIn' ? 'in' : a.status === 'CheckedOut' ? 'out' : 'pending',
-            requestedAt: a.createdAt ? new Date(a.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '',
-            residentApproved: Boolean(a.residentApproved || a.approval?.status === 'APPROVED')
-          })));
+          setEntries(mapAccessRequests(accessReqs, cleanProps));
         }
       } catch {
         // ignore network errors
       }
     })();
-    return () => { cancelled = true; };
+
+    const pollInterval = setInterval(syncAccessRequests, 3000);
+    return () => {
+      cancelled = true;
+      clearInterval(pollInterval);
+    };
   }, []);
 
   // ---------------------------------------------------------------------------
@@ -323,6 +371,7 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
     guest: string;
   } | null>(null);
   const [scanModalOpen, setScanModalOpen] = useState(false);
+  const [qrCodeInput, setQrCodeInput] = useState('');
 
   // Dialpad input for OTP
   const handleKeypadPress = (val: string) => {
@@ -341,25 +390,34 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
     setValidatedPass(null);
   };
 
-  const triggerValidation = async (code: string) => {
+  const triggerValidation = async (codeOrToken: string, mode: 'otp' | 'qr' = 'otp') => {
+    const trimmed = codeOrToken.trim();
+    if (!trimmed) {
+      Alert.alert('Code Required', 'Please enter a valid 4-6 digit OTP or QR token.');
+      return;
+    }
     try {
-      const res: any = await securityApi.verifyPassWithCode({ otp: code, gateId: 'Main Gate' });
+      const payload = mode === 'qr'
+        ? { qrPayload: trimmed, gateId: 'Main Gate' }
+        : { otp: trimmed, gateId: 'Main Gate' };
+      const res: any = await securityApi.verifyPassWithCode(payload);
       if (res?.allowed && res?.pass) {
         const p = res.pass;
+        const aptLabel = p.apartmentName ? `${p.apartmentName} • ` : '';
         setValidatedPass({
           passId: p.publicId || p._id,
-          code,
-          flat: `Flat ${p.flatNumber || '101'}`,
+          code: trimmed,
+          flat: `${aptLabel}Flat ${p.flatNumber || '101'}`,
           resident: p.requestedBy?.name || 'Resident',
           guest: p.visitor?.name ? `${p.visitor.name} (${p.publicId || 'Verified Pass'})` : 'Verified Gate Pass'
         });
       } else {
         setValidatedPass(null);
-        Alert.alert('Invalid Pass', res?.message || 'OTP or pass code could not be verified.');
+        Alert.alert('Invalid Pass', res?.message || 'OTP or QR pass code could not be verified.');
       }
     } catch (err: any) {
       setValidatedPass(null);
-      Alert.alert('Verification Failed', err?.message || 'Unable to verify OTP with server.');
+      Alert.alert('Verification Failed', err?.message || 'Unable to verify OTP or QR code with server.');
     }
   };
 
@@ -518,8 +576,14 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
         vehicleNumber: vehicleNumber.trim() ? vehicleNumber.toUpperCase() : undefined,
         purpose: entryKind === 'delivery' ? `${selectedCompany} Delivery` : 'Visitor Arrival',
         category: entryKind === 'delivery' ? 'DELIVERY' : 'VISITOR',
+        organization: entryKind === 'delivery' ? selectedCompany : undefined,
         propertyId: selectedPropertyId,
+        apartmentName: selectedPropertyNameModal || APARTMENT_NAME,
+        blockName: selectedBlock,
+        floorName: selectedFloor,
         flatNumber: selectedFlat,
+        residentName: mapped.resident || '',
+        photoUrl: capturedPhoto,
         gateId: 'Main Gate'
       });
 
@@ -1068,6 +1132,13 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
                             <Text style={styles.allowEntryBtnText}>ALLOW IN</Text>
                           </TouchableOpacity>
                         </View>
+                      ) : item.residentRejected ? (
+                        <View style={styles.rejectedApprovalBox}>
+                          <View style={styles.waitingHeader}>
+                            <X size={15} color="#DC2626" strokeWidth={2.2} />
+                            <Text style={styles.rejectedText}>DENIED BY RESIDENT</Text>
+                          </View>
+                        </View>
                       ) : (
                         <View style={styles.waitingApprovalBox}>
                           <View style={styles.waitingHeader}>
@@ -1165,20 +1236,39 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
 
             <View style={styles.scannerViewfinder}>
               <ScanLine size={48} color="#2563EB" strokeWidth={1.5} />
-              <Text style={styles.scannerPrompt}>Camera Scanning Active...</Text>
+              <Text style={styles.scannerPrompt}>Paste or scan Resident Pass QR / OTP</Text>
             </View>
+
+            <TextInput
+              style={styles.qrInputField}
+              placeholder='Paste QR token, QR JSON, or OTP code...'
+              placeholderTextColor="#94A3B8"
+              value={qrCodeInput}
+              onChangeText={setQrCodeInput}
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
 
             <TouchableOpacity 
               style={styles.scanSimulateBtn}
               onPress={() => {
+                const code = qrCodeInput.trim();
+                if (!code) {
+                  Alert.alert('QR Code Required', 'Please scan or paste the visitor QR token or OTP.');
+                  return;
+                }
                 setScanModalOpen(false);
-                setOtpDigits('849210');
-                triggerValidation('849210');
+                if (/^\d{4,6}$/.test(code)) {
+                  setOtpDigits(code);
+                  triggerValidation(code, 'otp');
+                } else {
+                  triggerValidation(code, 'qr');
+                }
               }}
               activeOpacity={0.85}
             >
               <Check size={18} color="#FFFFFF" strokeWidth={2.4} />
-              <Text style={styles.scanSimulateBtnText}>Auto-Scan Demo Pass</Text>
+              <Text style={styles.scanSimulateBtnText}>Verify QR Code</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -3062,6 +3152,32 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '800',
     color: '#FFFFFF',
+  },
+  qrInputField: {
+    width: '100%',
+    backgroundColor: 'rgba(248, 250, 252, 0.95)',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 12,
+    color: '#0F172A',
+    marginBottom: 14,
+  },
+  rejectedApprovalBox: {
+    backgroundColor: 'rgba(254, 226, 226, 0.85)',
+    borderWidth: 1,
+    borderColor: 'rgba(248, 113, 113, 0.5)',
+    borderRadius: 10,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+  },
+  rejectedText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#DC2626',
+    letterSpacing: 0.4,
   },
 
   // Modal Sheet & Overlay

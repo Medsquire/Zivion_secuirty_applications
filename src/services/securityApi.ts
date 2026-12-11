@@ -194,6 +194,21 @@ export const securityApi = {
     return data;
   },
 
+  async otpLogin(phone: string, otp: string) {
+    const payload = await webFetch('/api/Auth/otp-login', {
+      method: 'POST',
+      body: { phone, otp },
+      auth: false
+    });
+    const data = (payload?.data ?? payload ?? {}) as Record<string, unknown>;
+    const userObj = (data.user ?? {}) as Record<string, unknown>;
+    const accessToken = (data.accessToken ?? data.token ?? userObj.token) as string | undefined;
+    if (!accessToken) throw new Error('No access token returned from OTP login.');
+    setTokens(accessToken, data.refreshToken as string | undefined);
+    if (data.user) setStoredUser(data.user as Record<string, unknown>);
+    return data;
+  },
+
   async getMe() {
     const payload = await webFetch('/api/Auth/me');
     return payload?.data ?? payload;
@@ -220,7 +235,7 @@ export const securityApi = {
     return payload?.data ?? payload;
   },
 
-  async verifyPassWithCode(body: { token?: string; otp?: string; gateId?: string; propertyId?: string }) {
+  async verifyPassWithCode(body: { token?: string; otp?: string; qrPayload?: string; gateId?: string; propertyId?: string }) {
     const payload = await restFetch('/api/v1/security/gate-passes/verify', {
       method: 'POST',
       body
@@ -234,8 +249,15 @@ export const securityApi = {
     vehicleNumber?: string;
     purpose?: string;
     category?: string;
+    organization?: string;
     propertyId?: string;
+    householdId?: string;
+    apartmentName?: string;
+    blockName?: string;
+    floorName?: string;
     flatNumber: string;
+    residentName?: string;
+    photoUrl?: string;
     gateId?: string;
   }) {
     const payload = await restFetch('/api/v1/security/access-requests', {
@@ -261,7 +283,7 @@ export const securityApi = {
 
   async getAccessRequests(params: Record<string, string> = {}) {
     const q = new URLSearchParams(params).toString();
-    const payload = await restFetch(`/api/v1/gate-passes/requests${q ? `?${q}` : ''}`);
+    const payload = await restFetch(`/api/v1/security/access-requests${q ? `?${q}` : ''}`);
     const data = (payload?.data ?? payload ?? {}) as Record<string, unknown>;
     return Array.isArray(data) ? data : ((data.items ?? []) as unknown[]);
   },
