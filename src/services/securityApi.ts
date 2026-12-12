@@ -9,9 +9,13 @@
 const REST_API_BASE = (process.env.EXPO_PUBLIC_REST_APIS ?? '').replace(/\/+$/, '');
 const WEB_API_BASE  = (process.env.EXPO_PUBLIC_WEB_APIS  ?? '').replace(/\/+$/, '');
 
-const TOKEN_KEY   = 'bee_security_access_token';
-const REFRESH_KEY = 'bee_security_refresh_token';
-const USER_KEY    = 'bee_security_user';
+const TOKEN_KEY        = 'bee_security_access_token';
+const REFRESH_KEY      = 'bee_security_refresh_token';
+const USER_KEY         = 'bee_security_user';
+const ROUTE_KEY        = 'bee_security_active_route';
+const GUARD_SCREEN_KEY      = 'bee_security_guard_screen';
+const GUARD_QUEUE_KEY       = 'bee_security_guard_queue';
+const SUPERVISOR_PAGE_KEY   = 'bee_security_supervisor_page';
 
 // ─── Storage helpers (AsyncStorage not available in web → localStorage) ──────
 function storeGet(key: string): string {
@@ -34,6 +38,25 @@ export function clearSession() {
   storeRemove(TOKEN_KEY);
   storeRemove(REFRESH_KEY);
   storeRemove(USER_KEY);
+  storeRemove(ROUTE_KEY);
+  storeRemove(GUARD_SCREEN_KEY);
+  storeRemove(GUARD_QUEUE_KEY);
+  storeRemove(SUPERVISOR_PAGE_KEY);
+}
+export function getSavedRoute(): string { return storeGet(ROUTE_KEY); }
+export function setSavedRoute(route: string) {
+  if (route) storeSet(ROUTE_KEY, route);
+  else storeRemove(ROUTE_KEY);
+}
+export function getGuardUiState(): { screen: string; queue: string } {
+  return {
+    screen: storeGet(GUARD_SCREEN_KEY),
+    queue: storeGet(GUARD_QUEUE_KEY)
+  };
+}
+export function setGuardUiState(screen?: string, queue?: string) {
+  if (screen) storeSet(GUARD_SCREEN_KEY, screen);
+  if (queue) storeSet(GUARD_QUEUE_KEY, queue);
 }
 export function getStoredUser(): Record<string, unknown> | null {
   try {
@@ -177,6 +200,10 @@ export const securityApi = {
   clearSession,
   getStoredUser,
   setStoredUser,
+  getSavedRoute,
+  setSavedRoute,
+  getGuardUiState,
+  setGuardUiState,
 
   // ── Auth (SQL Web API /api/Auth/*) ───────────────────────────────────────
   async login(email: string, password: string) {
@@ -257,6 +284,7 @@ export const securityApi = {
     floorName?: string;
     flatNumber: string;
     residentName?: string;
+    residentPhone?: string;
     photoUrl?: string;
     gateId?: string;
   }) {
@@ -277,6 +305,14 @@ export const securityApi = {
   async checkOutVisitor(passId: string, body: Record<string, unknown> = {}) {
     const payload = await restFetch(`/api/v1/security/gate-passes/${encodeURIComponent(passId)}/check-out`, {
       method: 'POST', body
+    });
+    return payload?.data ?? payload;
+  },
+
+  async ringResident(requestId: string) {
+    const payload = await restFetch(`/api/v1/security/access-requests/${encodeURIComponent(requestId)}/ring`, {
+      method: 'POST',
+      body: {}
     });
     return payload?.data ?? payload;
   },
@@ -318,10 +354,24 @@ export const securityApi = {
     return payload?.data ?? payload;
   },
 
-  async getResidents(propertyId?: string) {
+  async getResidents(propertyId?: string, flatId?: string) {
+    const q = flatId ? `?flatId=${encodeURIComponent(flatId)}` : '';
     const path = propertyId
-      ? `/api/Property/${encodeURIComponent(propertyId)}/residents`
-      : '/api/Property/residents';
+      ? `/api/Property/${encodeURIComponent(propertyId)}/residents${q}`
+      : `/api/Property/residents${q}`;
+    const payload = await webFetch(path);
+    const data = payload?.data ?? payload ?? [];
+    return Array.isArray(data) ? data : [];
+  },
+
+  async getFlatTenancies(propertyId?: string, flatId?: string, status?: string) {
+    const params = new URLSearchParams();
+    if (flatId) params.set('flatId', flatId);
+    if (status) params.set('status', status);
+    const q = params.toString() ? `?${params.toString()}` : '';
+    const path = propertyId
+      ? `/api/Property/${encodeURIComponent(propertyId)}/tenancies${q}`
+      : `/api/Property/tenancies${q}`;
     const payload = await webFetch(path);
     const data = payload?.data ?? payload ?? [];
     return Array.isArray(data) ? data : [];

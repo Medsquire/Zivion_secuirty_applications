@@ -17,19 +17,16 @@ import {
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import {
-  Mail,
   Phone,
-  Lock,
   ShieldCheck,
   AlertCircle,
-  Eye,
-  EyeOff,
 } from 'lucide-react-native';
 import securityApi from '../services/securityApi';
 
 interface LoginScreenProps {
   navigation: {
     navigate: (screen: 'GuardDashboard' | 'SupervisorDashboard' | 'AdminDashboard') => void;
+    reset?: (state: { index: number; routes: Array<{ name: 'GuardDashboard' | 'SupervisorDashboard' | 'AdminDashboard' }> }) => void;
   };
 }
 
@@ -37,87 +34,54 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ navigation }) => {
   const { width } = useWindowDimensions();
   const isWide = width >= 900;
 
-  const [authMode, setAuthMode] = useState<'otp' | 'password'>('otp');
   const [phone, setPhone] = useState('');
   const [otp, setOtp] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [focusedField, setFocusedField] = useState<'identifier' | 'password' | 'phone' | 'otp' | null>(null);
+  const [focusedField, setFocusedField] = useState<'phone' | 'otp' | null>(null);
   const [errorMessage, setErrorMessage] = useState('');
-  const [infoMessage, setInfoMessage] = useState('');
   const [isLoading, setIsLoading] = useState(false);
 
   const navigateByRole = (user: Record<string, unknown>) => {
     const role = String(user?.role ?? '').toUpperCase();
     securityApi.setStoredUser(user);
 
-    if (role === 'SECURITY_SUPERVISOR' || role === 'SUPERVISOR' || role === 'AGENCY_ADMIN') {
-      navigation.navigate('SupervisorDashboard');
-    } else if (role === 'SUPER_ADMIN' || role === 'ADMIN') {
-      navigation.navigate('AdminDashboard');
+    const targetRoute: 'GuardDashboard' | 'SupervisorDashboard' | 'AdminDashboard' =
+      role === 'SECURITY_SUPERVISOR' || role === 'SUPERVISOR' || role === 'AGENCY_ADMIN'
+        ? 'SupervisorDashboard'
+        : role === 'SUPER_ADMIN' || role === 'ADMIN'
+          ? 'AdminDashboard'
+          : 'GuardDashboard';
+
+    securityApi.setSavedRoute(targetRoute);
+    if (navigation.reset) {
+      navigation.reset({ index: 0, routes: [{ name: targetRoute }] });
     } else {
-      navigation.navigate('GuardDashboard');
+      navigation.navigate(targetRoute);
     }
   };
 
   const handleLogin = async () => {
-    setInfoMessage('');
-    if (authMode === 'otp') {
-      const cleanPhone = phone.replace(/\D/g, '').slice(-10);
-      const cleanOtp = otp.trim();
-      if (cleanPhone.length < 10) {
-        setErrorMessage('Please enter a valid 10-digit registered mobile number.');
-        return;
-      }
-      if (!cleanOtp) {
-        setErrorMessage('Please enter the 6-digit OTP (default: 123456).');
-        return;
-      }
-
-      setErrorMessage('');
-      setIsLoading(true);
-      try {
-        const data = await securityApi.otpLogin(cleanPhone, cleanOtp);
-        const user = (data?.user ?? data ?? {}) as Record<string, unknown>;
-        navigateByRole(user);
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : 'Invalid phone number or OTP (default: 123456).';
-        setErrorMessage(msg);
-      } finally {
-        setIsLoading(false);
-      }
+    const cleanPhone = phone.replace(/\D/g, '').slice(-10);
+    const cleanOtp = otp.trim();
+    if (cleanPhone.length < 10) {
+      setErrorMessage('Please enter a valid 10-digit registered mobile number.');
       return;
     }
-
-    if (!email.trim()) {
-      setErrorMessage('Please enter your phone number or email address.');
-      return;
-    }
-    if (!password) {
-      setErrorMessage('Please enter your password.');
+    if (!cleanOtp) {
+      setErrorMessage('Please enter the 6-digit OTP (default: 123456).');
       return;
     }
 
     setErrorMessage('');
     setIsLoading(true);
     try {
-      const data = await securityApi.login(email.trim(), password);
+      const data = await securityApi.otpLogin(cleanPhone, cleanOtp);
       const user = (data?.user ?? data ?? {}) as Record<string, unknown>;
       navigateByRole(user);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Login failed. Please check your credentials.';
+      const msg = err instanceof Error ? err.message : 'Invalid phone number or OTP (default: 123456).';
       setErrorMessage(msg);
     } finally {
       setIsLoading(false);
-    }
-  };
-
-  const handleForgotPassword = () => {
-    const message = 'Contact your Security Agency Admin to reset your guard password.';
-    setInfoMessage(message);
-    if (Platform.OS !== 'web') {
-      Alert.alert('Password Reset', message);
     }
   };
 
@@ -135,172 +99,70 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ navigation }) => {
 
   const signInCard = (
     <View style={[styles.formCard, isWide && styles.formCardWide]}>
-      <Text style={styles.formTitle}>Sign in</Text>
-
-      <View style={styles.modeToggleRow}>
-        <TouchableOpacity
-          activeOpacity={0.8}
-          onPress={() => { setAuthMode('otp'); setErrorMessage(''); setInfoMessage(''); }}
-          style={[styles.modeToggleBtn, authMode === 'otp' && styles.modeToggleBtnActive]}
-        >
-          <Text style={[styles.modeToggleText, authMode === 'otp' && styles.modeToggleTextActive]}>
-            OTP Login (123456)
-          </Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          activeOpacity={0.8}
-          onPress={() => { setAuthMode('password'); setErrorMessage(''); setInfoMessage(''); }}
-          style={[styles.modeToggleBtn, authMode === 'password' && styles.modeToggleBtnActive]}
-        >
-          <Text style={[styles.modeToggleText, authMode === 'password' && styles.modeToggleTextActive]}>
-            Password
-          </Text>
-        </TouchableOpacity>
-      </View>
+      <Text style={styles.formTitle}>OTP Sign in</Text>
 
       <View style={styles.inputsSection}>
-        {authMode === 'otp' ? (
-          <>
-            {/* Registered Mobile Number */}
-            <View style={styles.fieldGroup}>
-              <Text style={styles.fieldLabel}>Registered Mobile Number</Text>
-              <View
-                style={[
-                  styles.inputContainer,
-                  focusedField === 'phone' && styles.inputContainerFocused,
-                ]}
-              >
-                <Phone size={17} color={focusedField === 'phone' ? '#2563EB' : '#94A3B8'} />
-                <TextInput
-                  style={styles.textInput}
-                  value={phone}
-                  onChangeText={(t) => {
-                    setPhone(t.replace(/\D/g, '').slice(0, 10));
-                    setErrorMessage('');
-                  }}
-                  onFocus={() => setFocusedField('phone')}
-                  onBlur={() => setFocusedField(null)}
-                  placeholder="1234567890 or 8000000101"
-                  placeholderTextColor="#94A3B8"
-                  keyboardType="phone-pad"
-                  maxLength={10}
-                  returnKeyType="next"
-                />
-              </View>
-            </View>
+        {/* Registered Mobile Number */}
+        <View style={styles.fieldGroup}>
+          <Text style={styles.fieldLabel}>Registered Mobile Number</Text>
+          <View
+            style={[
+              styles.inputContainer,
+              focusedField === 'phone' && styles.inputContainerFocused,
+            ]}
+          >
+            <Phone size={17} color={focusedField === 'phone' ? '#2563EB' : '#94A3B8'} />
+            <TextInput
+              style={styles.textInput}
+              value={phone}
+              onChangeText={(t) => {
+                setPhone(t.replace(/\D/g, '').slice(0, 10));
+                setErrorMessage('');
+              }}
+              onFocus={() => setFocusedField('phone')}
+              onBlur={() => setFocusedField(null)}
+              placeholder="1234567890 or 8000000101"
+              placeholderTextColor="#94A3B8"
+              keyboardType="phone-pad"
+              maxLength={10}
+              returnKeyType="next"
+            />
+          </View>
+        </View>
 
-            {/* 6-Digit OTP */}
-            <View style={styles.fieldGroup}>
-              <Text style={styles.fieldLabel}>6-Digit OTP (Default: 123456)</Text>
-              <View
-                style={[
-                  styles.inputContainer,
-                  focusedField === 'otp' && styles.inputContainerFocused,
-                ]}
-              >
-                <ShieldCheck size={17} color={focusedField === 'otp' ? '#2563EB' : '#94A3B8'} />
-                <TextInput
-                  style={styles.textInput}
-                  value={otp}
-                  onChangeText={(t) => {
-                    setOtp(t.replace(/\D/g, '').slice(0, 6));
-                    setErrorMessage('');
-                  }}
-                  onFocus={() => setFocusedField('otp')}
-                  onBlur={() => setFocusedField(null)}
-                  placeholder="123456"
-                  placeholderTextColor="#94A3B8"
-                  keyboardType="number-pad"
-                  maxLength={6}
-                  returnKeyType="go"
-                  onSubmitEditing={handleLogin}
-                />
-              </View>
-            </View>
-          </>
-        ) : (
-          <>
-            {/* Phone Number or Email */}
-            <View style={styles.fieldGroup}>
-              <Text style={styles.fieldLabel}>Phone Number or Email</Text>
-              <View
-                style={[
-                  styles.inputContainer,
-                  focusedField === 'identifier' && styles.inputContainerFocused,
-                ]}
-              >
-                <Mail size={17} color={focusedField === 'identifier' ? '#2563EB' : '#94A3B8'} />
-                <TextInput
-                  style={styles.textInput}
-                  value={email}
-                  onChangeText={(t) => {
-                    setEmail(t);
-                    setErrorMessage('');
-                  }}
-                  onFocus={() => setFocusedField('identifier')}
-                  onBlur={() => setFocusedField(null)}
-                  placeholder="1234567890 or email"
-                  placeholderTextColor="#94A3B8"
-                  keyboardType="default"
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  returnKeyType="next"
-                />
-              </View>
-            </View>
-
-            {/* Password */}
-            <View style={styles.fieldGroup}>
-              <Text style={styles.fieldLabel}>Password</Text>
-              <View
-                style={[
-                  styles.inputContainer,
-                  focusedField === 'password' && styles.inputContainerFocused,
-                ]}
-              >
-                <Lock size={17} color={focusedField === 'password' ? '#2563EB' : '#94A3B8'} />
-                <TextInput
-                  style={styles.textInput}
-                  value={password}
-                  onChangeText={(t) => {
-                    setPassword(t);
-                    setErrorMessage('');
-                  }}
-                  onFocus={() => setFocusedField('password')}
-                  onBlur={() => setFocusedField(null)}
-                  placeholder="••••••••"
-                  placeholderTextColor="#94A3B8"
-                  secureTextEntry={!showPassword}
-                  returnKeyType="go"
-                  onSubmitEditing={handleLogin}
-                />
-                <TouchableOpacity
-                  onPress={() => setShowPassword(!showPassword)}
-                  style={styles.eyeBtn}
-                  activeOpacity={0.7}
-                  accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
-                >
-                  {showPassword ? (
-                    <EyeOff size={18} color="#94A3B8" />
-                  ) : (
-                    <Eye size={18} color="#94A3B8" />
-                  )}
-                </TouchableOpacity>
-              </View>
-            </View>
-          </>
-        )}
+        {/* 6-Digit OTP */}
+        <View style={styles.fieldGroup}>
+          <Text style={styles.fieldLabel}>6-Digit OTP (Default: 123456)</Text>
+          <View
+            style={[
+              styles.inputContainer,
+              focusedField === 'otp' && styles.inputContainerFocused,
+            ]}
+          >
+            <ShieldCheck size={17} color={focusedField === 'otp' ? '#2563EB' : '#94A3B8'} />
+            <TextInput
+              style={styles.textInput}
+              value={otp}
+              onChangeText={(t) => {
+                setOtp(t.replace(/\D/g, '').slice(0, 6));
+                setErrorMessage('');
+              }}
+              onFocus={() => setFocusedField('otp')}
+              onBlur={() => setFocusedField(null)}
+              placeholder="123456"
+              placeholderTextColor="#94A3B8"
+              keyboardType="number-pad"
+              maxLength={6}
+              returnKeyType="go"
+              onSubmitEditing={handleLogin}
+            />
+          </View>
+        </View>
 
         {errorMessage ? (
           <View style={styles.errorContainer}>
             <AlertCircle size={15} color="#DC2626" />
             <Text style={styles.errorText}>{errorMessage}</Text>
-          </View>
-        ) : null}
-
-        {infoMessage ? (
-          <View style={styles.infoContainer}>
-            <Text style={styles.infoText}>{infoMessage}</Text>
           </View>
         ) : null}
 
@@ -314,16 +176,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ navigation }) => {
           {isLoading ? (
             <ActivityIndicator color="#FFFFFF" />
           ) : (
-            <Text style={styles.primaryBtnText}>Sign in →</Text>
+            <Text style={styles.primaryBtnText}>Verify OTP &amp; Sign in →</Text>
           )}
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          onPress={handleForgotPassword}
-          activeOpacity={0.7}
-          style={styles.forgotBtn}
-        >
-          <Text style={styles.forgotText}>Forgot password?</Text>
         </TouchableOpacity>
       </View>
     </View>

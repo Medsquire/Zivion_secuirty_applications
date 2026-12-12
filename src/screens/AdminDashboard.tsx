@@ -65,7 +65,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ navigation }) =>
         <View style={styles.headerLeft}>
           {navigation && (
             <TouchableOpacity 
-              onPress={() => navigation.navigate('Login')}
+              onPress={async () => {
+                await securityApi.logout();
+                if (navigation.reset) navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
+                else navigation.navigate('Login');
+              }}
               style={styles.backBtn}
             >
               <ArrowLeft size={20} color={colors.primaryNavy} />
@@ -86,7 +90,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ navigation }) =>
 
         {navigation && (
           <TouchableOpacity 
-            onPress={() => navigation.navigate('Login')}
+            onPress={async () => {
+              await securityApi.logout();
+              if (navigation.reset) navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
+              else navigation.navigate('Login');
+            }}
             style={styles.exitBtn}
           >
             <LogOut size={16} color={colors.secondaryText} />

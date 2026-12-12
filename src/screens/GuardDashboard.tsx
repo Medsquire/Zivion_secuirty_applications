@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   View, 
   Text, 
@@ -11,7 +11,9 @@ import {
   Alert,
   Image,
   StatusBar,
-  Platform
+  Platform,
+  Linking,
+  useWindowDimensions
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { gradients } from '../theme/colors';
@@ -40,8 +42,18 @@ import {
   Layers,
   Grid3x3,
   Users, 
-  ScanLine 
+  ScanLine,
+  Bell,
+  Phone
 } from 'lucide-react-native';
+
+interface FlatOccupantInfo {
+  id?: string;
+  name: string;
+  phone: string;
+  residentType: string;
+  isActiveTenant?: boolean;
+}
 
 interface FlatItem {
   id: string;
@@ -49,6 +61,8 @@ interface FlatItem {
   status?: string;
   residentName?: string;
   phone?: string;
+  residentType?: string;
+  occupants?: FlatOccupantInfo[];
 }
 
 interface FloorItem {
@@ -79,6 +93,7 @@ type QueueFilter = 'pending' | 'in' | 'out';
 
 interface VisitorEntry {
   id: string;
+  propertyId?: string;
   name: string;
   phone?: string;
   type: EntryType;
@@ -88,6 +103,7 @@ interface VisitorEntry {
   floor: string;
   flat: string;
   residentName: string;
+  residentPhone?: string;
   vehicleNo?: string;
   photoUrl?: string;
   status: 'pending' | 'in' | 'out';
@@ -97,6 +113,8 @@ interface VisitorEntry {
   residentApproved: boolean;
   residentRejected?: boolean;
   passPublicId?: string;
+  ringCount?: number;
+  lastRingAt?: string;
 }
 
 const DEFAULT_APARTMENT_NAME = '';
@@ -124,8 +142,57 @@ const nextId = () => {
 const INITIAL_RECORDS: VisitorEntry[] = [];
 
 export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) => {
+  const { width: winWidth, height: winHeight } = useWindowDimensions();
+  const clampPx = (val: number, min: number, max: number) =>
+    Math.max(min, Math.min(max, Math.round(val * 10) / 10));
+
+  // Percentage-scaled dimensions for ALL mobile viewports (fixed non-scrolling OTP screen)
+  const refW = Math.min(winWidth, 460);
+  const headerPadV = clampPx(winHeight * 0.012, 8, 13);
+  const headerPadH = clampPx(refW * 0.04, 12, 18);
+  const headerLogoSize = clampPx(winHeight * 0.044, 30, 36);
+  const headerTitleSize = clampPx(refW * 0.046, 15, 19);
+  const headerIconBox = clampPx(winHeight * 0.046, 32, 38);
+
+  const tabBarHeight = clampPx(winHeight * 0.072, 48, 62);
+  const tabBarBottom = clampPx(winHeight * 0.014, 8, 14);
+  const tabBarSide = clampPx(refW * 0.038, 10, 16);
+  const bottomReserved = tabBarHeight + tabBarBottom + clampPx(winHeight * 0.012, 6, 12);
+  const bottomTabFont = clampPx(refW * 0.031, 10.5, 13);
+  const bottomTabIcon = clampPx(refW * 0.048, 17, 20);
+
+  const estHeaderH = headerPadV * 2 + headerIconBox + 2;
+  const otpAvailH = Math.max(360, winHeight - estHeaderH - bottomReserved);
+  const otpOuterPadV = clampPx(otpAvailH * 0.02, 6, 16);
+  const otpOuterPadH = clampPx(refW * 0.038, 10, 18);
+  const otpCardPad = clampPx(Math.min(refW * 0.046, otpAvailH * 0.032), 11, 22);
+  const otpCardAvailH = Math.max(320, otpAvailH - otpOuterPadV * 2 - otpCardPad * 2);
+
+  const keyBadgeSize = clampPx(otpCardAvailH * 0.09, 34, 48);
+  const keyIconSize = clampPx(keyBadgeSize * 0.46, 16, 22);
+  const otpHeadingFont = clampPx(Math.min(refW * 0.048, otpCardAvailH * 0.044), 15, 21);
+  const otpHeaderMarginB = clampPx(otpCardAvailH * 0.022, 6, 14);
+  const otpBoxHeight = clampPx(otpCardAvailH * 0.115, 38, 54);
+  const otpBoxGap = clampPx(refW * 0.018, 5, 8);
+  const otpBoxFont = clampPx(Math.min(refW * 0.056, otpBoxHeight * 0.44), 16, 24);
+  const otpHintFont = clampPx(refW * 0.027, 9.5, 12);
+  const otpActionGap = clampPx(refW * 0.024, 8, 10);
+  const otpActionPadV = clampPx(otpCardAvailH * 0.024, 9, 13);
+  const otpActionMarginB = clampPx(otpCardAvailH * 0.024, 8, 15);
+  const scanBtnFont = clampPx(refW * 0.034, 12, 14.5);
+  const submitBtnFont = clampPx(refW * 0.037, 12.5, 15.5);
+
+  const dialGap = clampPx(otpCardAvailH * 0.015, 5, 9);
+  const dialKeyHeight = clampPx(otpCardAvailH * 0.112, 36, 56);
+  const dialKeyFont = clampPx(Math.min(refW * 0.054, dialKeyHeight * 0.43), 15, 22);
+  const dialSpecialFont = clampPx(refW * 0.031, 10.5, 13);
+  const dialDeleteFont = clampPx(Math.min(refW * 0.05, dialKeyHeight * 0.42), 15, 21);
+
   // Navigation: 1st Screen = OTP, Next Screen = Visitors & Vehicles
-  const [currentScreen, setCurrentScreen] = useState<ScreenTab>('otp');
+  const initialUi = securityApi.getGuardUiState();
+  const [currentScreen, setCurrentScreen] = useState<ScreenTab>(
+    initialUi.screen === 'visitors' ? 'visitors' : 'otp'
+  );
 
   // Guard Shift / Duty Login & Live Duration State
   const [isOnDuty, setIsOnDuty] = useState(true);
@@ -164,10 +231,13 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
     Alert.alert('Shift Logged In', 'Guard is now ON DUTY. Live shift duration timer is running.');
   };
 
-  const handleConfirmLogout = () => {
+  const handleConfirmLogout = async () => {
     setLogoutModalOpen(false);
     setIsOnDuty(false);
-    if (navigation?.navigate) {
+    await securityApi.logout();
+    if (navigation?.reset) {
+      navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
+    } else if (navigation?.navigate) {
       navigation.navigate('Login');
     }
   };
@@ -178,32 +248,135 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
   const [propertyHierarchy, setPropertyHierarchy] = useState<BlockItem[]>([]);
   const [loadingHierarchy, setLoadingHierarchy] = useState(false);
   const [APARTMENT_NAME, setApartmentName] = useState(DEFAULT_APARTMENT_NAME);
-  const [FLATS_MAP, setFlatsMap] = useState<Record<string, { resident: string; phone: string }>>({});
+  const [FLATS_MAP, setFlatsMap] = useState<Record<string, { resident: string; phone: string; residentType?: string; occupants?: FlatOccupantInfo[] }>>({});
+  const [loadingFloorResidents, setLoadingFloorResidents] = useState(false);
   const [entries, setEntries] = useState<VisitorEntry[]>(INITIAL_RECORDS);
-  const [activeQueue, setActiveQueue] = useState<QueueFilter>('pending');
+  const [activeQueue, setActiveQueue] = useState<QueueFilter>(
+    initialUi.queue === 'in' || initialUi.queue === 'out' ? initialUi.queue : 'pending'
+  );
   const [searchQuery, setSearchQuery] = useState('');
+
+  useEffect(() => {
+    securityApi.setSavedRoute('GuardDashboard');
+  }, []);
+
+  useEffect(() => {
+    securityApi.setGuardUiState(currentScreen, activeQueue);
+  }, [currentScreen, activeQueue]);
+
+  const resolveFlatOccupants = (
+    flatId: string,
+    flatNo: string,
+    residentsRaw: any[],
+    tenanciesRaw: any[],
+    fallbackName = '',
+    fallbackPhone = ''
+  ): { primaryName: string; primaryPhone: string; primaryType: string; occupants: FlatOccupantInfo[] } => {
+    const flatRes = (Array.isArray(residentsRaw) ? residentsRaw : []).filter((r) => {
+      if (r?.isActive === false) return false;
+      if (r?.flatId && flatId && /^\d+$/.test(String(flatId))) {
+        return String(r.flatId) === String(flatId);
+      }
+      return String(r?.flatNumber || '') === String(flatNo);
+    });
+
+    const activeTenancy = (Array.isArray(tenanciesRaw) ? tenanciesRaw : []).find(
+      (t) =>
+        t?.isCurrentOccupant &&
+        String(t?.status || '').toLowerCase() === 'approved' &&
+        (String(t?.flatId || '') === String(flatId) || String(t?.flatNumber || '') === String(flatNo))
+    );
+
+    const priorityRank = (rel = '') => {
+      const low = String(rel).toLowerCase();
+      if (low.includes('tenant')) return 1;
+      if (low.includes('owner') || low.includes('head')) return 2;
+      if (low.includes('spouse') || low.includes('wife') || low.includes('husband')) return 3;
+      if (low.includes('parent') || low.includes('father') || low.includes('mother')) return 4;
+      return 5;
+    };
+
+    let filtered = flatRes;
+    if (activeTenancy) {
+      const tenantOnly = flatRes.filter(
+        (r) =>
+          String(r?.tenancyId || '') === String(activeTenancy.id) ||
+          String(r?.residentType || '').toLowerCase() === 'tenant'
+      );
+      if (tenantOnly.length > 0) {
+        filtered = tenantOnly;
+      } else {
+        const syntheticTenant: FlatOccupantInfo = {
+          id: `ten-${activeTenancy.id}`,
+          name: activeTenancy.tenantName || 'Tenant',
+          phone: activeTenancy.tenantPhone || '',
+          residentType: 'Tenant (Temporary Owner)',
+          isActiveTenant: true
+        };
+        return {
+          primaryName: syntheticTenant.name,
+          primaryPhone: syntheticTenant.phone,
+          primaryType: syntheticTenant.residentType,
+          occupants: [syntheticTenant]
+        };
+      }
+    } else {
+      filtered = flatRes.filter((r) => String(r?.residentType || '').toLowerCase() !== 'tenant' && !r?.tenancyId);
+    }
+
+    const sorted = [...filtered].sort((a, b) => {
+      const diff = priorityRank(a.residentType) - priorityRank(b.residentType);
+      if (diff !== 0) return diff;
+      return Number(a.id || 0) - Number(b.id || 0);
+    });
+
+    const occupants: FlatOccupantInfo[] = sorted.map((r) => ({
+      id: String(r.id || ''),
+      name: r.fullName || 'Resident',
+      phone: r.phone || '',
+      residentType: activeTenancy && String(r.residentType || '').toLowerCase() === 'tenant'
+        ? 'Tenant (Temporary Owner)'
+        : (r.residentType || 'Owner'),
+      isActiveTenant: Boolean(activeTenancy)
+    }));
+
+    if (occupants.length > 0) {
+      return {
+        primaryName: occupants[0].name,
+        primaryPhone: occupants[0].phone,
+        primaryType: occupants[0].residentType,
+        occupants
+      };
+    }
+
+    if (fallbackName || fallbackPhone) {
+      return {
+        primaryName: fallbackName || 'Resident',
+        primaryPhone: fallbackPhone || '',
+        primaryType: activeTenancy ? 'Tenant (Temporary Owner)' : 'Owner',
+        occupants: [{
+          name: fallbackName || 'Resident',
+          phone: fallbackPhone || '',
+          residentType: activeTenancy ? 'Tenant (Temporary Owner)' : 'Owner',
+          isActiveTenant: Boolean(activeTenancy)
+        }]
+      };
+    }
+
+    return { primaryName: '', primaryPhone: '', primaryType: '', occupants: [] };
+  };
 
   const loadPropertyHierarchy = async (propId: string, propNameOverride?: string) => {
     if (!propId) return;
     setLoadingHierarchy(true);
     try {
-      const [detailRaw, residentsRaw] = await Promise.all([
+      const [detailRaw, residentsRaw, tenanciesRaw] = await Promise.all([
         securityApi.getPropertyById(propId).catch(() => null),
-        securityApi.getResidents(propId).catch(() => [])
+        securityApi.getResidents(propId).catch(() => []),
+        securityApi.getFlatTenancies(propId, undefined, 'Approved').catch(() => [])
       ]);
 
-      const residentLookup: Record<string, { resident: string; phone: string }> = {};
-      if (Array.isArray(residentsRaw)) {
-        (residentsRaw as any[]).forEach((r) => {
-          if (r.flatNumber) {
-            residentLookup[String(r.flatNumber)] = {
-              resident: r.fullName || 'Resident',
-              phone: r.phone || ''
-            };
-          }
-        });
-      }
-
+      const residentLookup: Record<string, { resident: string; phone: string; residentType?: string; occupants?: FlatOccupantInfo[] }> = {};
       const detail = (detailRaw || {}) as any;
       if (detail?.name || propNameOverride) {
         setApartmentName(detail?.name || propNameOverride || '');
@@ -221,19 +394,32 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
           );
 
           const flats: FlatItem[] = rawFlats.map((flt: any, fltIdx: number) => {
+            const flatIdStr = String(flt.id || `${fIdx}-${fltIdx}`);
             const flatNo = String(flt.number || flt.flatNumber || fltIdx + 1);
-            const fallbackRes = residentLookup[flatNo];
-            const resName = flt.residentName || fallbackRes?.resident || '';
-            const resPhone = flt.phone || fallbackRes?.phone || '';
-            if (resName || resPhone) {
-              residentLookup[flatNo] = { resident: resName || 'Resident', phone: resPhone };
+            const resolved = resolveFlatOccupants(
+              flatIdStr,
+              flatNo,
+              residentsRaw as any[],
+              tenanciesRaw as any[],
+              flt.residentName || '',
+              flt.phone || ''
+            );
+            if (resolved.primaryName || resolved.primaryPhone) {
+              residentLookup[flatNo] = {
+                resident: resolved.primaryName || 'Resident',
+                phone: resolved.primaryPhone,
+                residentType: resolved.primaryType,
+                occupants: resolved.occupants
+              };
             }
             return {
-              id: String(flt.id || `${fIdx}-${fltIdx}`),
+              id: flatIdStr,
               number: flatNo,
-              status: flt.status || (resName ? 'Occupied' : 'Vacant'),
-              residentName: resName,
-              phone: resPhone
+              status: flt.status || (resolved.primaryName ? 'Occupied' : 'Vacant'),
+              residentName: resolved.primaryName,
+              phone: resolved.primaryPhone,
+              residentType: resolved.primaryType,
+              occupants: resolved.occupants
             };
           });
 
@@ -263,6 +449,58 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
     }
   };
 
+  const refreshLiveFloorResidents = async (propId: string) => {
+    if (!propId) return;
+    setLoadingFloorResidents(true);
+    try {
+      const [residentsRaw, tenanciesRaw] = await Promise.all([
+        securityApi.getResidents(propId).catch(() => []),
+        securityApi.getFlatTenancies(propId, undefined, 'Approved').catch(() => [])
+      ]);
+
+      const nextLookup: Record<string, { resident: string; phone: string; residentType?: string; occupants?: FlatOccupantInfo[] }> = {};
+      setPropertyHierarchy((prev) =>
+        prev.map((blk) => ({
+          ...blk,
+          floors: blk.floors.map((flr) => ({
+            ...flr,
+            flats: flr.flats.map((flt) => {
+              const resolved = resolveFlatOccupants(
+                flt.id,
+                flt.number,
+                residentsRaw as any[],
+                tenanciesRaw as any[],
+                flt.residentName || '',
+                flt.phone || ''
+              );
+              if (resolved.primaryName || resolved.primaryPhone) {
+                nextLookup[flt.number] = {
+                  resident: resolved.primaryName || 'Resident',
+                  phone: resolved.primaryPhone,
+                  residentType: resolved.primaryType,
+                  occupants: resolved.occupants
+                };
+              }
+              return {
+                ...flt,
+                status: resolved.primaryName ? 'Occupied' : (flt.status || 'Vacant'),
+                residentName: resolved.primaryName,
+                phone: resolved.primaryPhone,
+                residentType: resolved.primaryType,
+                occupants: resolved.occupants
+              };
+            })
+          }))
+        }))
+      );
+      if (Object.keys(nextLookup).length > 0) {
+        setFlatsMap((prev) => ({ ...prev, ...nextLookup }));
+      }
+    } finally {
+      setLoadingFloorResidents(false);
+    }
+  };
+
   const mapAccessRequests = (accessReqs: any[], cleanProps: PropertySummary[]): VisitorEntry[] => {
     if (!Array.isArray(accessReqs)) return [];
     return accessReqs.map((a, idx) => {
@@ -278,8 +516,15 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
         rawStatus === 'ISSUED'
       );
       const residentRejected = Boolean(a.approval?.status === 'REJECTED' || rawStatus === 'REJECTED');
+      const residentPhoneFromDoc = String(
+        a.residentPhone ||
+        a.resident?.phone ||
+        FLATS_MAP[String(a.flatNumber || a.unit || '')]?.phone ||
+        ''
+      );
       return {
         id: String(a.id || a.publicId || idx + 1),
+        propertyId: a.propertyId ? String(a.propertyId) : undefined,
         name: a.visitorName || a.visitor?.name || a.name || 'Visitor',
         phone: a.visitorPhone || a.visitor?.phone || a.phone || '',
         type: (a.purpose || a.visitor?.purpose || a.requestType || '').toUpperCase().includes('DELIVERY') ? 'delivery' : 'visitor',
@@ -289,6 +534,7 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
         floor: a.floorName || '',
         flat: String(a.flatNumber || a.unit || ''),
         residentName: a.residentName || a.requestedBy?.name || '',
+        residentPhone: residentPhoneFromDoc,
         vehicleNo: a.vehicleNumber || a.visitor?.vehicleNumber || undefined,
         photoUrl: a.visitor?.photoUrl || a.photoUrl || undefined,
         status: checkedOut ? 'out' : checkedIn ? 'in' : 'pending',
@@ -301,7 +547,9 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
           : undefined,
         residentApproved,
         residentRejected,
-        passPublicId: issuedPass?.publicId ? String(issuedPass.publicId) : undefined
+        passPublicId: issuedPass?.publicId ? String(issuedPass.publicId) : undefined,
+        ringCount: typeof a.ringCount === 'number' ? a.ringCount : 0,
+        lastRingAt: a.lastRingAt ? String(a.lastRingAt) : undefined
       };
     });
   };
@@ -363,6 +611,10 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
   // FIRST SCREEN: OTP STATE & ACTIONS
   // ---------------------------------------------------------------------------
   const [otpDigits, setOtpDigits] = useState('');
+  const otpInputRef = useRef<any>(null);
+  const otpDigitsRef = useRef('');
+  otpDigitsRef.current = otpDigits;
+
   const [validatedPass, setValidatedPass] = useState<{
     passId?: string;
     code: string;
@@ -370,17 +622,29 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
     resident: string;
     guest: string;
   } | null>(null);
+  const [verificationPopup, setVerificationPopup] = useState<{
+    visible: boolean;
+    status: 'success' | 'error';
+    mode?: 'verified' | 'checked_in' | 'invalid';
+    title: string;
+    message: string;
+    passId?: string;
+    code?: string;
+    flat?: string;
+    resident?: string;
+    guest?: string;
+  } | null>(null);
   const [scanModalOpen, setScanModalOpen] = useState(false);
   const [qrCodeInput, setQrCodeInput] = useState('');
 
   // Dialpad input for OTP
   const handleKeypadPress = (val: string) => {
     if (otpDigits.length < 6) {
-      const next = otpDigits + val;
+      const next = (otpDigits + val).toUpperCase();
       setOtpDigits(next);
+      setValidatedPass(null);
       if (next.length === 6) {
-        // Auto-validate once 6 digits are typed
-        triggerValidation(next);
+        triggerValidation(next, /^\d+$/.test(next) ? 'otp' : 'qr');
       }
     }
   };
@@ -391,55 +655,126 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
   };
 
   const triggerValidation = async (codeOrToken: string, mode: 'otp' | 'qr' = 'otp') => {
-    const trimmed = codeOrToken.trim();
+    const trimmed = codeOrToken.trim().toUpperCase();
     if (!trimmed) {
-      Alert.alert('Code Required', 'Please enter a valid 4-6 digit OTP or QR token.');
+      setValidatedPass(null);
+      setVerificationPopup({
+        visible: true,
+        status: 'error',
+        mode: 'invalid',
+        title: 'Wrong OTP',
+        message: 'Please enter a valid 4-6 character OTP or QR code.',
+      });
       return;
     }
+    const effectiveMode: 'otp' | 'qr' = mode === 'qr' ? 'qr' : /^\d+$/.test(trimmed) ? 'otp' : 'qr';
     try {
-      const payload = mode === 'qr'
+      const payload = effectiveMode === 'qr'
         ? { qrPayload: trimmed, gateId: 'Main Gate' }
         : { otp: trimmed, gateId: 'Main Gate' };
       const res: any = await securityApi.verifyPassWithCode(payload);
       if (res?.allowed && res?.pass) {
         const p = res.pass;
         const aptLabel = p.apartmentName ? `${p.apartmentName} • ` : '';
-        setValidatedPass({
+        const verifiedObj = {
           passId: p.publicId || p._id,
           code: trimmed,
           flat: `${aptLabel}Flat ${p.flatNumber || '101'}`,
           resident: p.requestedBy?.name || 'Resident',
           guest: p.visitor?.name ? `${p.visitor.name} (${p.publicId || 'Verified Pass'})` : 'Verified Gate Pass'
+        };
+        setValidatedPass(verifiedObj);
+        otpInputRef.current?.blur?.();
+        setVerificationPopup({
+          visible: true,
+          status: 'success',
+          mode: 'verified',
+          title: 'Pass Verified',
+          message: 'Pre-approved pass is valid and ready for entry.',
+          ...verifiedObj,
         });
       } else {
         setValidatedPass(null);
-        Alert.alert('Invalid Pass', res?.message || 'OTP or QR pass code could not be verified.');
+        otpInputRef.current?.blur?.();
+        const rawMsg = res?.message || '';
+        const codeTag = res?.code || '';
+        const isUsed = codeTag === 'PASS_ALREADY_USED' || /already used|checked in/i.test(rawMsg);
+        const isExpired = codeTag === 'PASS_EXPIRED' || /expired/i.test(rawMsg);
+        setVerificationPopup({
+          visible: true,
+          status: 'error',
+          mode: 'invalid',
+          title: isUsed ? 'Pass Already Used' : isExpired ? 'Pass Expired' : 'Wrong OTP',
+          message: rawMsg || 'Wrong OTP. No active gate pass matches this code.',
+          code: trimmed,
+        });
       }
     } catch (err: any) {
       setValidatedPass(null);
-      Alert.alert('Verification Failed', err?.message || 'Unable to verify OTP or QR code with server.');
+      otpInputRef.current?.blur?.();
+      const errMsg = err?.message || '';
+      const isUsed = /already used|checked in/i.test(errMsg);
+      const isExpired = /expired/i.test(errMsg);
+      setVerificationPopup({
+        visible: true,
+        status: 'error',
+        mode: 'invalid',
+        title: isUsed ? 'Pass Already Used' : isExpired ? 'Pass Expired' : 'Wrong OTP',
+        message: errMsg || 'Wrong OTP. Unable to verify pass code with server.',
+        code: trimmed,
+      });
     }
   };
 
   const handleOtpSubmit = () => {
-    if (!otpDigits.trim()) {
-      Alert.alert('Required', 'Please enter resident OTP.');
+    const trimmed = otpDigits.trim().toUpperCase();
+    if (!trimmed) {
+      setValidatedPass(null);
+      setVerificationPopup({
+        visible: true,
+        status: 'error',
+        mode: 'invalid',
+        title: 'Wrong OTP',
+        message: 'Please enter resident OTP or pass code.',
+      });
       return;
     }
-    if (otpDigits.length < 4) {
-      Alert.alert('Incomplete Code', 'Please enter at least 4 digits of the OTP.');
+    if (trimmed.length < 4) {
+      setValidatedPass(null);
+      setVerificationPopup({
+        visible: true,
+        status: 'error',
+        mode: 'invalid',
+        title: 'Wrong OTP',
+        message: 'Please enter at least 4 characters or digits of the OTP.',
+        code: trimmed,
+      });
       return;
     }
-    triggerValidation(otpDigits);
+    triggerValidation(trimmed, /^\d+$/.test(trimmed) ? 'otp' : 'qr');
   };
 
   const handleAllowOtpEntry = async () => {
-    if (!validatedPass) return;
-    if (validatedPass.passId) {
+    const activePass = validatedPass || (verificationPopup?.status === 'success' ? {
+      passId: verificationPopup.passId,
+      code: verificationPopup.code || otpDigits,
+      flat: verificationPopup.flat || 'Flat 101',
+      resident: verificationPopup.resident || 'Resident',
+      guest: verificationPopup.guest || 'Verified Gate Pass',
+    } : null);
+    if (!activePass) return;
+    if (activePass.passId) {
       try {
-        await securityApi.checkInVisitor(validatedPass.passId, { gateId: 'Main Gate', remarks: `OTP ${validatedPass.code}` });
+        await securityApi.checkInVisitor(activePass.passId, { gateId: 'Main Gate', remarks: `OTP ${activePass.code}` });
       } catch (err: any) {
-        Alert.alert('Check-In Error', err?.message || 'Failed to record check-in.');
+        setVerificationPopup({
+          visible: true,
+          status: 'error',
+          mode: 'invalid',
+          title: 'Check-In Failed',
+          message: err?.message || 'Failed to record check-in with Gate Server.',
+          code: activePass.code,
+        });
         return;
       }
     }
@@ -447,14 +782,14 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
     const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
     const newEntry: VisitorEntry = {
-      id: validatedPass.passId || nextId(),
-      name: validatedPass.guest || 'Pre-Approved Guest',
+      id: activePass.passId || nextId(),
+      name: activePass.guest || 'Pre-Approved Guest',
       type: 'visitor',
       apartmentName: APARTMENT_NAME,
       block: selectedBlock,
       floor: selectedFloor,
-      flat: validatedPass.flat,
-      residentName: validatedPass.resident,
+      flat: activePass.flat,
+      residentName: activePass.resident,
       status: 'in',
       requestedAt: timeStr,
       entryTime: timeStr,
@@ -464,10 +799,17 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
     setEntries(prev => [newEntry, ...prev]);
     setValidatedPass(null);
     setOtpDigits('');
-    Alert.alert('Entry Permitted', 'Guest check-in recorded with Gate Server.', [
-      { text: 'View Inside Log', onPress: () => { setCurrentScreen('visitors'); setActiveQueue('in'); } },
-      { text: 'OK' }
-    ]);
+    setVerificationPopup({
+      visible: true,
+      status: 'success',
+      mode: 'checked_in',
+      title: 'Entry Permitted',
+      message: 'Guest check-in recorded with Gate Server.',
+      flat: activePass.flat,
+      resident: activePass.resident,
+      guest: activePass.guest,
+      code: activePass.code,
+    });
   };
 
   // ---------------------------------------------------------------------------
@@ -497,6 +839,85 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
   // Supervisor Shift Drawer & SOS
   const [supervisorModalOpen, setSupervisorModalOpen] = useState(false);
   const [sosModalOpen, setSosModalOpen] = useState(false);
+
+  // Visitor Card Detail Popup (Resident Phone, Call Owner, Ring Residence)
+  const [selectedCardEntry, setSelectedCardEntry] = useState<VisitorEntry | null>(null);
+  const [cardResolvedPhone, setCardResolvedPhone] = useState('');
+  const [loadingCardPhone, setLoadingCardPhone] = useState(false);
+  const [ringingId, setRingingId] = useState<string | null>(null);
+  const [ringFeedbackText, setRingFeedbackText] = useState('');
+
+  // Desktop physical keyboard support (letters & numbers) when on OTP screen
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+    const isBlocked =
+      currentScreen !== 'otp' ||
+      scanModalOpen ||
+      visitorModalOpen ||
+      vehicleModalOpen ||
+      supervisorModalOpen ||
+      sosModalOpen ||
+      logoutModalOpen ||
+      Boolean(verificationPopup?.visible);
+    if (isBlocked) return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
+      if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return;
+
+      if (e.key === 'Backspace') {
+        e.preventDefault();
+        const next = otpDigitsRef.current.slice(0, -1);
+        otpDigitsRef.current = next;
+        setOtpDigits(next);
+        setValidatedPass(null);
+      } else if (e.key === 'Escape') {
+        otpDigitsRef.current = '';
+        setOtpDigits('');
+        setValidatedPass(null);
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        const cur = otpDigitsRef.current.trim().toUpperCase();
+        if (cur.length >= 4) {
+          triggerValidation(cur, /^\d+$/.test(cur) ? 'otp' : 'qr');
+        } else {
+          setVerificationPopup({
+            visible: true,
+            status: 'error',
+            mode: 'invalid',
+            title: 'Wrong OTP',
+            message: 'Please enter at least 4 characters or digits of the OTP.',
+            code: cur,
+          });
+        }
+      } else if (/^[a-zA-Z0-9]$/.test(e.key)) {
+        e.preventDefault();
+        const cur = otpDigitsRef.current;
+        if (cur.length < 6) {
+          const next = (cur + e.key).toUpperCase();
+          otpDigitsRef.current = next;
+          setOtpDigits(next);
+          setValidatedPass(null);
+          if (next.length === 6) {
+            triggerValidation(next, /^\d+$/.test(next) ? 'otp' : 'qr');
+          }
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    currentScreen,
+    scanModalOpen,
+    visitorModalOpen,
+    vehicleModalOpen,
+    supervisorModalOpen,
+    sosModalOpen,
+    logoutModalOpen,
+    verificationPopup?.visible,
+  ]);
 
   const openVisitorModal = (kind: EntryType) => {
     setEntryKind(kind);
@@ -529,8 +950,36 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
         if (!file) return;
         const reader = new FileReader();
         reader.onload = () => {
-          if (typeof reader.result === 'string') {
-            setCapturedPhoto(reader.result);
+          const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+          if (!dataUrl) return;
+          // Compress large camera/PNG uploads to compact JPEG so access-request payloads stay fast and light
+          if (typeof window !== 'undefined' && typeof window.Image !== 'undefined') {
+            const img = new window.Image();
+            img.onload = () => {
+              try {
+                const maxDim = 720;
+                const scale = Math.min(1, maxDim / Math.max(img.width || maxDim, img.height || maxDim));
+                const w = Math.max(1, Math.round(img.width * scale));
+                const h = Math.max(1, Math.round(img.height * scale));
+                const canvas = document.createElement('canvas');
+                canvas.width = w;
+                canvas.height = h;
+                const ctx = canvas.getContext('2d');
+                if (ctx) {
+                  ctx.drawImage(img, 0, 0, w, h);
+                  const compressed = canvas.toDataURL('image/jpeg', 0.75);
+                  setCapturedPhoto(compressed || dataUrl);
+                  return;
+                }
+              } catch {
+                // Fallback to original dataUrl
+              }
+              setCapturedPhoto(dataUrl);
+            };
+            img.onerror = () => setCapturedPhoto(dataUrl);
+            img.src = dataUrl;
+          } else {
+            setCapturedPhoto(dataUrl);
           }
         };
         reader.readAsDataURL(file);
@@ -564,7 +1013,7 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
       return;
     }
 
-    const mapped = FLATS_MAP[selectedFlat] || { resident: '', phone: '' };
+    const mapped = selectedResident || FLATS_MAP[selectedFlat] || { resident: '', phone: '' };
     const now = new Date();
     const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const displayName = entryKind === 'delivery' ? `${selectedCompany} Partner` : visitorName.trim();
@@ -578,11 +1027,13 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
         category: entryKind === 'delivery' ? 'DELIVERY' : 'VISITOR',
         organization: entryKind === 'delivery' ? selectedCompany : undefined,
         propertyId: selectedPropertyId,
+        householdId: selectedFlatObj?.id && /^\d+$/.test(String(selectedFlatObj.id)) ? `flat-${selectedFlatObj.id}` : undefined,
         apartmentName: selectedPropertyNameModal || APARTMENT_NAME,
         blockName: selectedBlock,
         floorName: selectedFloor,
         flatNumber: selectedFlat,
         residentName: mapped.resident || '',
+        residentPhone: mapped.phone || '',
         photoUrl: capturedPhoto,
         gateId: 'Main Gate'
       });
@@ -595,6 +1046,7 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
 
       const newReq: VisitorEntry = {
         id: String(remoteId),
+        propertyId: selectedPropertyId,
         name: displayName,
         phone: visitorPhone.trim(),
         type: entryKind,
@@ -604,11 +1056,13 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
         floor: selectedFloor,
         flat: selectedFlat,
         residentName: mapped.resident,
+        residentPhone: mapped.phone || '',
         vehicleNo: vehicleNumber.trim() ? vehicleNumber.toUpperCase() : undefined,
         photoUrl: capturedPhoto,
         status: 'pending',
         requestedAt: timeStr,
         residentApproved: false,
+        ringCount: 0,
       };
 
       setEntries(prev => [newReq, ...prev]);
@@ -639,6 +1093,153 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
       setEntries(prev => prev.map(item => item.id === id ? { ...item, status: 'out', exitTime: timeStr } : item));
     } catch (err: any) {
       Alert.alert('Exit Failed', err?.message || 'Could not record check-out in database.');
+    }
+  };
+
+  const handleOpenCardPopup = async (entry: VisitorEntry) => {
+    setSelectedCardEntry(entry);
+    setRingFeedbackText('');
+    const cached = entry.residentPhone || FLATS_MAP[entry.flat]?.phone || '';
+    setCardResolvedPhone(cached);
+    if (cached) return;
+
+    const matchedProp =
+      propertiesList.find((p) => entry.propertyId && String(p.id) === String(entry.propertyId)) ||
+      propertiesList.find((p) => (p.name || '').toLowerCase() === (entry.apartmentName || '').toLowerCase()) ||
+      propertiesList[0];
+
+    const propId = entry.propertyId || matchedProp?.id;
+    if (!propId) return;
+
+    setLoadingCardPhone(true);
+    try {
+      const [residentsRaw, tenanciesRaw, hierarchyRaw] = await Promise.all([
+        securityApi.getResidents(propId).catch(() => []),
+        securityApi.getFlatTenancies(propId, undefined, 'Approved').catch(() => []),
+        securityApi.getPropertyById(propId).catch(() => null),
+      ]);
+
+      let foundFlatId = '';
+      let fallbackPhone = '';
+      const blocksArr = Array.isArray((hierarchyRaw as any)?.blocks) ? (hierarchyRaw as any).blocks : [];
+      for (const blk of blocksArr) {
+        const floorsArr = Array.isArray(blk.floors) ? blk.floors : [];
+        for (const flr of floorsArr) {
+          const flatsArr = Array.isArray(flr.flats) ? flr.flats : [];
+          const match = flatsArr.find(
+            (flt: any) => String(flt.flatNumber || flt.unitNumber || '').trim().toLowerCase() === String(entry.flat || '').trim().toLowerCase()
+          );
+          if (match) {
+            foundFlatId = String(match.id || '');
+            fallbackPhone = String(match.residentPhone || match.phone || match.ownerPhone || '');
+            break;
+          }
+        }
+        if (foundFlatId) break;
+      }
+
+      const resolved = resolveFlatOccupants(
+        foundFlatId,
+        entry.flat,
+        residentsRaw as any[],
+        tenanciesRaw as any[],
+        entry.residentName || '',
+        fallbackPhone
+      );
+
+      let bestPhone = resolved.primaryPhone || fallbackPhone;
+      if (!bestPhone && Array.isArray(residentsRaw)) {
+        const nameLower = String(entry.residentName || '').trim().toLowerCase();
+        const nameMatch = (residentsRaw as any[]).find(
+          (r: any) => String(r.fullName || r.name || '').trim().toLowerCase() === nameLower
+        );
+        if (nameMatch) {
+          bestPhone = String(nameMatch.phone || nameMatch.mobile || nameMatch.phoneNumber || '');
+        }
+      }
+      if (bestPhone) {
+        setCardResolvedPhone(bestPhone);
+        setEntries((prev) => prev.map((it) => (it.id === entry.id ? { ...it, residentPhone: bestPhone } : it)));
+        setSelectedCardEntry((prev) => (prev && prev.id === entry.id ? { ...prev, residentPhone: bestPhone } : prev));
+      }
+    } finally {
+      setLoadingCardPhone(false);
+    }
+  };
+
+  const handleRingResident = async (entry: VisitorEntry) => {
+    setRingingId(entry.id);
+    try {
+      if (Platform.OS === 'web' && typeof window !== 'undefined') {
+        try {
+          const AudioCtx = (window as any).AudioContext || (window as any).webkitAudioContext;
+          if (AudioCtx) {
+            const ctx = new AudioCtx();
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(880, ctx.currentTime);
+            osc.frequency.setValueAtTime(1046.5, ctx.currentTime + 0.14);
+            gain.gain.setValueAtTime(0.08, ctx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start();
+            osc.stop(ctx.currentTime + 0.36);
+          }
+        } catch {
+          // ignore audio errors
+        }
+      }
+
+      const res: any = await securityApi.ringResident(entry.id);
+      const nextCount = typeof res?.ringCount === 'number' ? res.ringCount : (entry.ringCount || 0) + 1;
+      const nextLastRing = res?.lastRingAt || new Date().toISOString();
+      const updatedPhone = res?.residentPhone || entry.residentPhone || cardResolvedPhone;
+
+      setEntries((prev) =>
+        prev.map((it) =>
+          it.id === entry.id
+            ? { ...it, ringCount: nextCount, lastRingAt: nextLastRing, residentPhone: updatedPhone || it.residentPhone }
+            : it
+        )
+      );
+      setSelectedCardEntry((prev) =>
+        prev && prev.id === entry.id
+          ? { ...prev, ringCount: nextCount, lastRingAt: nextLastRing, residentPhone: updatedPhone || prev.residentPhone }
+          : prev
+      );
+      if (updatedPhone && !cardResolvedPhone) setCardResolvedPhone(updatedPhone);
+
+      const label = entry.residentName || `Flat ${entry.flat}`;
+      setRingFeedbackText(`Ringing ${label} on Residence App (Sent ${nextCount}x)`);
+      if (!selectedCardEntry) {
+        Alert.alert('Ring Sent', `Ringing ${label} on Residence App (Flat ${entry.flat}).`);
+      }
+    } catch (err: any) {
+      Alert.alert('Ring Failed', err?.message || 'Unable to ring resident app right now.');
+    } finally {
+      setRingingId(null);
+    }
+  };
+
+  const handleCallOwner = async (phone: string, residentName?: string) => {
+    const cleanDigits = String(phone || '').replace(/[^\d+]/g, '');
+    if (!cleanDigits) {
+      Alert.alert('No Phone Number', 'Owner phone number is not available for this flat.');
+      return;
+    }
+    if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(cleanDigits);
+      } catch {
+        // ignore clipboard errors
+      }
+    }
+    try {
+      await Linking.openURL(`tel:${cleanDigits}`);
+    } catch {
+      Alert.alert('Call Resident', `Call ${residentName || 'Owner'}: ${cleanDigits}`);
     }
   };
 
@@ -701,7 +1302,12 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
   const selectedFlatObj = (currentFloorObj?.flats || [])
     .find(flt => flt.number === selectedFlat);
   const selectedResident = selectedFlatObj?.residentName
-    ? { resident: selectedFlatObj.residentName, phone: selectedFlatObj.phone || '' }
+    ? {
+        resident: selectedFlatObj.residentName,
+        phone: selectedFlatObj.phone || '',
+        residentType: selectedFlatObj.residentType || 'Owner',
+        occupants: selectedFlatObj.occupants || []
+      }
     : (selectedFlat && FLATS_MAP[selectedFlat] ? FLATS_MAP[selectedFlat] : null);
 
   const handleSelectApartment = async (prop: PropertySummary) => {
@@ -728,6 +1334,9 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
     setDropdownOpen(null);
     setFlatSearchQuery('');
     setFloorFlatPopupOpen(true);
+    if (selectedPropertyId) {
+      refreshLiveFloorResidents(selectedPropertyId);
+    }
   };
 
   const handleSelectFlat = (flt: FlatItem, floorName?: string) => {
@@ -753,7 +1362,7 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
       {/* =========================================================================
           CLASSIC CLEAR HEADER: ONLY BEE PROPERTY & RIGHT SIDE ICONS
          ========================================================================= */}
-      <View style={styles.header}>
+      <View style={[styles.header, { paddingHorizontal: headerPadH, paddingVertical: headerPadV }]}>
         <View style={styles.headerLeft}>
           {currentScreen === 'visitors' && (
             <TouchableOpacity 
@@ -764,19 +1373,19 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
               <ChevronLeft size={22} color="#1E3A8A" strokeWidth={2} />
             </TouchableOpacity>
           )}
-          <View style={styles.logoBadge}>
+          <View style={[styles.logoBadge, { width: headerLogoSize, height: headerLogoSize }]}>
             <Image 
               source={require('../assets/logo.jpg')} 
               style={styles.logoImage} 
               resizeMode="cover" 
             />
           </View>
-          <Text style={styles.headerTitle}>Bee Property</Text>
+          <Text style={[styles.headerTitle, { fontSize: headerTitleSize }]}>Bee Property</Text>
         </View>
 
         <View style={styles.headerRight}>
           <TouchableOpacity 
-            style={styles.classicIconButton} 
+            style={[styles.classicIconButton, { width: headerIconBox, height: headerIconBox }]} 
             onPress={() => setSosModalOpen(true)}
             activeOpacity={0.7}
             accessibilityLabel="Emergency SOS"
@@ -785,7 +1394,7 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
           </TouchableOpacity>
 
           <TouchableOpacity 
-            style={styles.classicIconButton} 
+            style={[styles.classicIconButton, { width: headerIconBox, height: headerIconBox }]} 
             onPress={() => setSupervisorModalOpen(true)}
             activeOpacity={0.7}
             accessibilityLabel="Supervisor Logs"
@@ -794,7 +1403,7 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
           </TouchableOpacity>
 
           <TouchableOpacity 
-            style={[styles.classicIconButton, styles.logoutHeaderBtn]} 
+            style={[styles.classicIconButton, styles.logoutHeaderBtn, { width: headerIconBox, height: headerIconBox }]} 
             onPress={() => setLogoutModalOpen(true)}
             activeOpacity={0.7}
             accessibilityLabel="Log Out"
@@ -807,13 +1416,18 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
 
 
       {/* =========================================================================
-          FIRST SCREEN: NO OVERVIEW • DIRECT OTP & SMALL SCAN & SUBMIT
+          FIRST SCREEN: FIXED NON-SCROLL MOBILE VIEWPORT • OTP, SCAN & DIALPAD
          ========================================================================= */}
       {currentScreen === 'otp' && (
-        <ScrollView 
-          style={styles.mainScrollView} 
-          contentContainerStyle={styles.otpScreenContainer}
-          showsVerticalScrollIndicator={false}
+        <View
+          style={[
+            styles.otpFixedViewport,
+            {
+              paddingTop: otpOuterPadV,
+              paddingBottom: bottomReserved,
+              paddingHorizontal: otpOuterPadH,
+            },
+          ]}
         >
           {/* Main OTP Input Card */}
           <View style={styles.otpMainCard}>
@@ -821,125 +1435,131 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
               colors={['rgba(255, 255, 255, 0.95)', 'rgba(246, 250, 255, 0.85)', 'rgba(238, 246, 255, 0.80)']}
               start={{ x: 0, y: 0 }}
               end={{ x: 1, y: 1 }}
-              style={styles.cardGradientInner}
+              style={[styles.cardGradientInner, { padding: otpCardPad }]}
             >
-              <View style={styles.otpHeaderBox}>
-                <View style={styles.keyIconBadge}>
-                  <KeyRound size={22} color="#2563EB" strokeWidth={2} />
+              <View style={[styles.otpHeaderBox, { marginBottom: otpHeaderMarginB }]}>
+                <View style={[styles.keyIconBadge, { width: keyBadgeSize, height: keyBadgeSize, marginBottom: clampPx(otpCardAvailH * 0.015, 4, 10) }]}>
+                  <KeyRound size={keyIconSize} color="#2563EB" strokeWidth={2} />
                 </View>
-                <Text style={styles.otpHeading}>Enter 6-Digit OTP</Text>
-                
+                <Text style={[styles.otpHeading, { fontSize: otpHeadingFont }]}>Enter 6-Digit OTP</Text>
               </View>
 
-              {/* 6 Digit Display Boxes */}
-              <View style={styles.otpBoxRow}>
-                {[0, 1, 2, 3, 4, 5].map(idx => (
-                  <View 
-                    key={idx} 
-                    style={[
-                      styles.otpBoxCell,
-                      otpDigits.length === idx && styles.otpBoxCellActive,
-                      otpDigits.length > idx && styles.otpBoxCellFilled
-                    ]}
-                  >
-                    <Text style={styles.otpBoxCellText}>
-                      {otpDigits[idx] ? otpDigits[idx] : ''}
-                    </Text>
-                  </View>
-                ))}
-              </View>
+              {/* 6 Character Display Boxes (Supports Dialpad & Physical Keyboard Letters/Digits) */}
+              <TouchableOpacity
+                activeOpacity={1}
+                onPress={() => otpInputRef.current?.focus?.()}
+                style={styles.otpInputTouchArea}
+              >
+                <TextInput
+                  ref={otpInputRef}
+                  value={otpDigits}
+                  onChangeText={(text) => {
+                    const sanitized = text.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 6);
+                    otpDigitsRef.current = sanitized;
+                    setOtpDigits(sanitized);
+                    setValidatedPass(null);
+                    if (sanitized.length === 6) {
+                      triggerValidation(sanitized, /^\d+$/.test(sanitized) ? 'otp' : 'qr');
+                    }
+                  }}
+                  onSubmitEditing={handleOtpSubmit}
+                  keyboardType="default"
+                  autoCapitalize="characters"
+                  autoCorrect={false}
+                  maxLength={6}
+                  caretHidden
+                  accessibilityLabel="Enter 6-character OTP or pass code"
+                  style={styles.hiddenOtpTextInput}
+                />
+                <View style={[styles.otpBoxRow, { gap: otpBoxGap, marginTop: 2, marginBottom: clampPx(otpCardAvailH * 0.018, 6, 12) }]}>
+                  {[0, 1, 2, 3, 4, 5].map(idx => (
+                    <View 
+                      key={idx} 
+                      style={[
+                        styles.otpBoxCell,
+                        { height: otpBoxHeight },
+                        otpDigits.length === idx && styles.otpBoxCellActive,
+                        otpDigits.length > idx && styles.otpBoxCellFilled
+                      ]}
+                    >
+                      <Text style={[styles.otpBoxCellText, { fontSize: otpBoxFont }]}>
+                        {otpDigits[idx] ? otpDigits[idx] : ''}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+                
+              </TouchableOpacity>
 
               {/* Small Scan Button & Submit Button Row */}
-              <View style={styles.otpActionControlsRow}>
+              <View style={[styles.otpActionControlsRow, { gap: otpActionGap, marginBottom: otpActionMarginB }]}>
                 {/* Small Scan Button */}
                 <TouchableOpacity 
-                  style={styles.smallScanButton}
+                  style={[styles.smallScanButton, { paddingVertical: otpActionPadV }]}
                   onPress={() => setScanModalOpen(true)}
                   activeOpacity={0.8}
                 >
-                  <QrCode size={16} color="#2563EB" strokeWidth={2} />
-                  <Text style={styles.smallScanButtonText}>Scan</Text>
+                  <QrCode size={clampPx(scanBtnFont * 1.15, 14, 17)} color="#2563EB" strokeWidth={2} />
+                  <Text style={[styles.smallScanButtonText, { fontSize: scanBtnFont }]}>Scan</Text>
                 </TouchableOpacity>
 
                 {/* Submit Button */}
                 <TouchableOpacity 
-                  style={styles.submitOtpButton}
+                  style={[styles.submitOtpButton, { paddingVertical: otpActionPadV }]}
                   onPress={handleOtpSubmit}
                   activeOpacity={0.85}
                 >
-                  <Check size={18} color="#FFFFFF" strokeWidth={2.4} />
-                  <Text style={styles.submitOtpButtonText}>Submit</Text>
+                  <Check size={clampPx(submitBtnFont * 1.15, 15, 18)} color="#FFFFFF" strokeWidth={2.4} />
+                  <Text style={[styles.submitOtpButtonText, { fontSize: submitBtnFont }]}>Submit</Text>
                 </TouchableOpacity>
               </View>
 
-              {/* Validated Pass Card (If verified) */}
-              {validatedPass && (
-                <View style={styles.verifiedPassCard}>
-                  <View style={styles.verifiedPassHeader}>
-                    <CircleCheck size={20} color="#059669" strokeWidth={2} />
-                    <Text style={styles.verifiedPassTitle}>PRE-APPROVED PASS VERIFIED</Text>
-                  </View>
-                  <Text style={styles.verifiedPassFlat}>{validatedPass.flat}</Text>
-                  <Text style={styles.verifiedPassResident}>Resident: {validatedPass.resident}</Text>
-                  
-                  <TouchableOpacity 
-                    style={styles.allowVerifiedBtn}
-                    onPress={handleAllowOtpEntry}
-                    activeOpacity={0.85}
-                  >
-                    <Check size={18} color="#FFFFFF" strokeWidth={2.4} />
-                    <Text style={styles.allowVerifiedBtnText}>ALLOW ENTRY NOW</Text>
-                  </TouchableOpacity>
-                </View>
-              )}
-
               {/* Direct Touch Keypad (Single-handed rapid touch for guards) */}
-              <View style={styles.dialpadGrid}>
+              <View style={[styles.dialpadGrid, { gap: dialGap }]}>
                 {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map(num => (
                   <TouchableOpacity 
                     key={num} 
-                    style={styles.dialKey} 
+                    style={[styles.dialKey, { height: dialKeyHeight }]} 
                     onPress={() => handleKeypadPress(num)}
                     activeOpacity={0.7}
                   >
-                    <Text style={styles.dialKeyText}>{num}</Text>
+                    <Text style={[styles.dialKeyText, { fontSize: dialKeyFont }]}>{num}</Text>
                   </TouchableOpacity>
                 ))}
                 
                 {/* Clear Dialpad Key */}
                 <TouchableOpacity 
-                  style={[styles.dialKey, styles.dialKeySpecial]} 
+                  style={[styles.dialKey, styles.dialKeySpecial, { height: dialKeyHeight }]} 
                   onPress={() => {
+                    otpDigitsRef.current = '';
                     setOtpDigits('');
                     setValidatedPass(null);
                   }}
                   activeOpacity={0.7}
                 >
-                  <Text style={styles.dialKeySpecialText}>Clear</Text>
+                  <Text style={[styles.dialKeySpecialText, { fontSize: dialSpecialFont }]}>Clear</Text>
                 </TouchableOpacity>
 
                 <TouchableOpacity 
-                  style={styles.dialKey} 
+                  style={[styles.dialKey, { height: dialKeyHeight }]} 
                   onPress={() => handleKeypadPress('0')}
                   activeOpacity={0.7}
                 >
-                  <Text style={styles.dialKeyText}>0</Text>
+                  <Text style={[styles.dialKeyText, { fontSize: dialKeyFont }]}>0</Text>
                 </TouchableOpacity>
 
                 {/* Backspace Delete Key */}
                 <TouchableOpacity 
-                  style={[styles.dialKey, styles.dialKeyDelete]} 
+                  style={[styles.dialKey, styles.dialKeyDelete, { height: dialKeyHeight }]} 
                   onPress={handleBackspace}
                   activeOpacity={0.7}
                 >
-                  <Text style={styles.dialKeyDeleteText}>⌫</Text>
+                  <Text style={[styles.dialKeyDeleteText, { fontSize: dialDeleteFont }]}>⌫</Text>
                 </TouchableOpacity>
               </View>
             </LinearGradient>
           </View>
-
-
-        </ScrollView>
+        </View>
       )}
 
       {/* =========================================================================
@@ -1061,7 +1681,12 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
               </View>
             ) : (
               filteredList.map((item) => (
-                <View key={item.id} style={styles.entryCard}>
+                <TouchableOpacity
+                  key={item.id}
+                  style={styles.entryCard}
+                  activeOpacity={0.88}
+                  onPress={() => handleOpenCardPopup(item)}
+                >
                   <View style={styles.entryCardTop}>
                     <View style={styles.entryAvatar}>
                       {item.photoUrl ? (
@@ -1078,11 +1703,24 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
                     <View style={styles.entryHeaderDetails}>
                       <View style={styles.entryNameRow}>
                         <Text style={styles.entryNameText}>{item.name}</Text>
-                        {item.company && (
-                          <View style={styles.companyBadge}>
-                            <Text style={styles.companyBadgeText}>{item.company}</Text>
-                          </View>
-                        )}
+                        <View style={styles.cardTopBadges}>
+                          {item.company && (
+                            <View style={styles.companyBadge}>
+                              <Text style={styles.companyBadgeText}>{item.company}</Text>
+                            </View>
+                          )}
+                          <TouchableOpacity
+                            style={styles.cardCallHintBadge}
+                            onPress={(e: any) => {
+                              e?.stopPropagation?.();
+                              handleOpenCardPopup(item);
+                            }}
+                            activeOpacity={0.8}
+                          >
+                            <Phone size={11} color="#059669" strokeWidth={2.2} />
+                            <Text style={styles.cardCallHintText}>View / Call</Text>
+                          </TouchableOpacity>
+                        </View>
                       </View>
                       <Text style={styles.entrySubTime}>Requested at {item.requestedAt}</Text>
                     </View>
@@ -1125,7 +1763,10 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
                           </View>
                           <TouchableOpacity 
                             style={styles.allowEntryBtn}
-                            onPress={() => handleAllowIn(item.id)}
+                            onPress={(e: any) => {
+                              e?.stopPropagation?.();
+                              handleAllowIn(item.id);
+                            }}
                             activeOpacity={0.8}
                           >
                             <Check size={18} color="#FFFFFF" strokeWidth={2.2} />
@@ -1143,15 +1784,37 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
                         <View style={styles.waitingApprovalBox}>
                           <View style={styles.waitingHeader}>
                             <Clock size={15} color="#D97706" strokeWidth={1.75} />
-                            <Text style={styles.waitingText}>Waiting for resident approval...</Text>
+                            <Text style={styles.waitingText} numberOfLines={2}>
+                              Waiting for resident approval...
+                              {item.ringCount && item.ringCount > 0 ? ` (Rang ${item.ringCount}x)` : ''}
+                            </Text>
                           </View>
-                          <TouchableOpacity 
-                            style={styles.manualAllowBtn}
-                            onPress={() => handleAllowIn(item.id)}
-                            activeOpacity={0.8}
-                          >
-                            <Text style={styles.manualAllowBtnText}>Allow</Text>
-                          </TouchableOpacity>
+                          <View style={styles.waitingBtnGroup}>
+                            <TouchableOpacity
+                              style={styles.ringResidentBtn}
+                              onPress={(e: any) => {
+                                e?.stopPropagation?.();
+                                handleRingResident(item);
+                              }}
+                              disabled={ringingId === item.id}
+                              activeOpacity={0.8}
+                            >
+                              <Bell size={13} color="#FFFFFF" strokeWidth={2.2} />
+                              <Text style={styles.ringResidentBtnText}>
+                                {ringingId === item.id ? 'Ringing...' : 'Ring'}
+                              </Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity 
+                              style={styles.manualAllowBtn}
+                              onPress={(e: any) => {
+                                e?.stopPropagation?.();
+                                handleAllowIn(item.id);
+                              }}
+                              activeOpacity={0.8}
+                            >
+                              <Text style={styles.manualAllowBtnText}>Allow</Text>
+                            </TouchableOpacity>
+                          </View>
                         </View>
                       )}
                     </View>
@@ -1165,7 +1828,10 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
                       </View>
                       <TouchableOpacity 
                         style={styles.markOutBtn}
-                        onPress={() => handleMarkOut(item.id)}
+                        onPress={(e: any) => {
+                          e?.stopPropagation?.();
+                          handleMarkOut(item.id);
+                        }}
                         activeOpacity={0.8}
                       >
                         <LogOut size={16} color="#DC2626" strokeWidth={1.75} />
@@ -1184,7 +1850,7 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
                       </View>
                     </View>
                   )}
-                </View>
+                </TouchableOpacity>
               ))
             )}
           </View>
@@ -1194,14 +1860,14 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
       {/* =========================================================================
           BOTTOM 2-PAGE SWITCHER BAR
          ========================================================================= */}
-      <View style={styles.bottomTabBar}>
+      <View style={[styles.bottomTabBar, { height: tabBarHeight, bottom: tabBarBottom, left: tabBarSide, right: tabBarSide }]}>
         <TouchableOpacity 
           style={[styles.bottomTabItem, currentScreen === 'otp' && styles.bottomTabItemActive]}
           onPress={() => setCurrentScreen('otp')}
           activeOpacity={0.8}
         >
-          <KeyRound size={20} color={currentScreen === 'otp' ? '#2563EB' : '#64748B'} strokeWidth={1.75} />
-          <Text style={[styles.bottomTabLabel, currentScreen === 'otp' && styles.bottomTabLabelActive]}>
+          <KeyRound size={bottomTabIcon} color={currentScreen === 'otp' ? '#2563EB' : '#64748B'} strokeWidth={1.75} />
+          <Text style={[styles.bottomTabLabel, { fontSize: bottomTabFont }, currentScreen === 'otp' && styles.bottomTabLabelActive]}>
             1. OTP / Scan
           </Text>
         </TouchableOpacity>
@@ -1211,12 +1877,300 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
           onPress={() => setCurrentScreen('visitors')}
           activeOpacity={0.8}
         >
-          <Users size={20} color={currentScreen === 'visitors' ? '#2563EB' : '#64748B'} strokeWidth={1.75} />
-          <Text style={[styles.bottomTabLabel, currentScreen === 'visitors' && styles.bottomTabLabelActive]}>
+          <Users size={bottomTabIcon} color={currentScreen === 'visitors' ? '#2563EB' : '#64748B'} strokeWidth={1.75} />
+          <Text style={[styles.bottomTabLabel, { fontSize: bottomTabFont }, currentScreen === 'visitors' && styles.bottomTabLabelActive]}>
             2. Visitors & Vehicles
           </Text>
         </TouchableOpacity>
       </View>
+
+      {/* =========================================================================
+          OTP / PASS VERIFICATION RESULT POPUP (POSITIVE & NEGATIVE)
+         ========================================================================= */}
+      <Modal
+        visible={Boolean(verificationPopup?.visible)}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setVerificationPopup(null)}
+      >
+        <View style={styles.verificationPopupOverlay}>
+          <View
+            style={[
+              styles.verificationPopupCard,
+              verificationPopup?.status === 'success'
+                ? styles.verificationPopupCardSuccess
+                : styles.verificationPopupCardError,
+            ]}
+          >
+            <TouchableOpacity
+              style={styles.verificationPopupCloseBtn}
+              onPress={() => setVerificationPopup(null)}
+              activeOpacity={0.75}
+            >
+              <X size={18} color="#64748B" strokeWidth={2.2} />
+            </TouchableOpacity>
+
+            <View
+              style={[
+                styles.verificationPopupIconBadge,
+                verificationPopup?.status === 'success'
+                  ? styles.verificationPopupIconSuccess
+                  : styles.verificationPopupIconError,
+              ]}
+            >
+              {verificationPopup?.status === 'success' ? (
+                <CircleCheck size={34} color="#059669" strokeWidth={2.2} />
+              ) : (
+                <TriangleAlert size={34} color="#DC2626" strokeWidth={2.2} />
+              )}
+            </View>
+
+            <Text
+              style={[
+                styles.verificationPopupTitle,
+                verificationPopup?.status === 'success'
+                  ? styles.verificationPopupTitleSuccess
+                  : styles.verificationPopupTitleError,
+              ]}
+            >
+              {verificationPopup?.title}
+            </Text>
+
+            <Text style={styles.verificationPopupSubtitle}>
+              {verificationPopup?.message}
+            </Text>
+
+            {verificationPopup?.code ? (
+              <View style={styles.verificationPopupCodePill}>
+                <KeyRound size={13} color="#475569" strokeWidth={2} />
+                <Text style={styles.verificationPopupCodeText}>
+                  Code: {verificationPopup.code}
+                </Text>
+              </View>
+            ) : null}
+
+            {verificationPopup?.status === 'success' && (
+              <View style={styles.verificationPopupDetailsBox}>
+                {verificationPopup.guest ? (
+                  <View style={styles.verificationDetailRow}>
+                    <Text style={styles.verificationDetailLabel}>Visitor / Pass</Text>
+                    <Text style={styles.verificationDetailValue}>{verificationPopup.guest}</Text>
+                  </View>
+                ) : null}
+                {verificationPopup.flat ? (
+                  <View style={styles.verificationDetailRow}>
+                    <Text style={styles.verificationDetailLabel}>Destination</Text>
+                    <Text style={styles.verificationDetailValue}>{verificationPopup.flat}</Text>
+                  </View>
+                ) : null}
+                {verificationPopup.resident ? (
+                  <View style={styles.verificationDetailRow}>
+                    <Text style={styles.verificationDetailLabel}>Approved By</Text>
+                    <Text style={styles.verificationDetailValue}>{verificationPopup.resident}</Text>
+                  </View>
+                ) : null}
+              </View>
+            )}
+
+            {verificationPopup?.status === 'success' && verificationPopup?.mode !== 'checked_in' ? (
+              <View style={styles.verificationPopupActions}>
+                <TouchableOpacity
+                  style={styles.verificationAllowBtn}
+                  onPress={handleAllowOtpEntry}
+                  activeOpacity={0.85}
+                >
+                  <Check size={18} color="#FFFFFF" strokeWidth={2.4} />
+                  <Text style={styles.verificationAllowBtnText}>ALLOW ENTRY NOW</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.verificationSecondaryBtn}
+                  onPress={() => setVerificationPopup(null)}
+                  activeOpacity={0.8}
+                >
+                  <Text style={styles.verificationSecondaryBtnText}>Close</Text>
+                </TouchableOpacity>
+              </View>
+            ) : verificationPopup?.status === 'success' && verificationPopup?.mode === 'checked_in' ? (
+              <View style={styles.verificationPopupActions}>
+                <TouchableOpacity
+                  style={styles.verificationAllowBtn}
+                  onPress={() => {
+                    setVerificationPopup(null);
+                    setCurrentScreen('visitors');
+                    setActiveQueue('in');
+                  }}
+                  activeOpacity={0.85}
+                >
+                  <Text style={styles.verificationAllowBtnText}>View Inside Log</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.verificationSecondaryBtn}
+                  onPress={() => setVerificationPopup(null)}
+                  activeOpacity={0.8}
+                >
+                  <Text style={styles.verificationSecondaryBtnText}>Done</Text>
+                </TouchableOpacity>
+              </View>
+            ) : (
+              <View style={styles.verificationPopupActions}>
+                <TouchableOpacity
+                  style={styles.verificationRetryBtn}
+                  onPress={() => {
+                    setVerificationPopup(null);
+                    setOtpDigits('');
+                    otpDigitsRef.current = '';
+                  }}
+                  activeOpacity={0.85}
+                >
+                  <Text style={styles.verificationRetryBtnText}>Try Again</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+          </View>
+        </View>
+      </Modal>
+
+      {/* =========================================================================
+          VISITOR CARD DETAILS POPUP: RESIDENT PHONE NUMBER, RING & CALL OWNER
+         ========================================================================= */}
+      <Modal
+        visible={Boolean(selectedCardEntry)}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setSelectedCardEntry(null)}
+      >
+        <View style={styles.verificationPopupOverlay}>
+          <View style={styles.cardDetailPopupCard}>
+            <TouchableOpacity
+              style={styles.verificationPopupCloseBtn}
+              onPress={() => setSelectedCardEntry(null)}
+              activeOpacity={0.75}
+            >
+              <X size={18} color="#64748B" strokeWidth={2.2} />
+            </TouchableOpacity>
+
+            <View style={styles.cardDetailHeaderRow}>
+              <View style={styles.cardDetailAvatar}>
+                {selectedCardEntry?.photoUrl ? (
+                  <Image source={{ uri: selectedCardEntry.photoUrl }} style={styles.avatarImg} />
+                ) : selectedCardEntry?.type === 'delivery' ? (
+                  <Package size={24} color="#2563EB" strokeWidth={1.75} />
+                ) : (
+                  <User size={24} color="#2563EB" strokeWidth={1.75} />
+                )}
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.cardDetailTitle}>{selectedCardEntry?.name}</Text>
+                <Text style={styles.cardDetailSub}>
+                  {selectedCardEntry?.company ? `${selectedCardEntry.company} • ` : ''}
+                  Requested at {selectedCardEntry?.requestedAt || '—'}
+                </Text>
+              </View>
+            </View>
+
+            <View style={styles.cardDetailMetaBox}>
+              <View style={styles.cardDetailMetaRow}>
+                <Text style={styles.cardDetailMetaLabel}>Destination</Text>
+                <Text style={styles.cardDetailMetaValue}>
+                  {[selectedCardEntry?.apartmentName, selectedCardEntry?.block, selectedCardEntry?.floor, selectedCardEntry?.flat ? `Flat ${selectedCardEntry.flat}` : '']
+                    .filter(Boolean)
+                    .join(' • ')}
+                </Text>
+              </View>
+              {selectedCardEntry?.phone ? (
+                <View style={styles.cardDetailMetaRow}>
+                  <Text style={styles.cardDetailMetaLabel}>Visitor Phone</Text>
+                  <Text style={styles.cardDetailMetaValue}>{selectedCardEntry.phone}</Text>
+                </View>
+              ) : null}
+              {selectedCardEntry?.vehicleNo ? (
+                <View style={styles.cardDetailMetaRow}>
+                  <Text style={styles.cardDetailMetaLabel}>Vehicle No.</Text>
+                  <Text style={styles.cardDetailMetaValue}>{selectedCardEntry.vehicleNo}</Text>
+                </View>
+              ) : null}
+            </View>
+
+            {/* Owner / Resident Contact & Ring/Call Box */}
+            <View style={styles.ownerContactCard}>
+              <Text style={styles.ownerContactHeading}>RESIDENT / OWNER CONTACT</Text>
+              <Text style={styles.ownerContactName}>
+                Owner Name : {selectedCardEntry?.residentName || 'Flat Resident'}
+              </Text>
+              <Text style={styles.ownerContactPhone}>
+                Phone :{' '}
+                {loadingCardPhone
+                  ? 'Loading owner phone...'
+                  : cardResolvedPhone || selectedCardEntry?.residentPhone || 'Not available'}
+              </Text>
+
+              {ringFeedbackText ? (
+                <View style={styles.ringFeedbackPill}>
+                  <Bell size={13} color="#D97706" strokeWidth={2.2} />
+                  <Text style={styles.ringFeedbackText}>{ringFeedbackText}</Text>
+                </View>
+              ) : null}
+
+              <View style={styles.ownerActionBtnRow}>
+                {selectedCardEntry?.status === 'pending' && !selectedCardEntry.residentRejected && (
+                  <TouchableOpacity
+                    style={styles.popupRingBtn}
+                    onPress={() => selectedCardEntry && handleRingResident(selectedCardEntry)}
+                    disabled={ringingId === selectedCardEntry?.id}
+                    activeOpacity={0.85}
+                  >
+                    <Bell size={16} color="#FFFFFF" strokeWidth={2.2} />
+                    <Text style={styles.popupRingBtnText}>
+                      {ringingId === selectedCardEntry?.id ? 'Ringing...' : 'Ring Residence'}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+
+                <TouchableOpacity
+                  style={[
+                    styles.popupCallOwnerBtn,
+                    !(cardResolvedPhone || selectedCardEntry?.residentPhone) && { opacity: 0.55 },
+                  ]}
+                  onPress={() =>
+                    handleCallOwner(
+                      cardResolvedPhone || selectedCardEntry?.residentPhone || '',
+                      selectedCardEntry?.residentName
+                    )
+                  }
+                  activeOpacity={0.85}
+                >
+                  <Phone size={16} color="#FFFFFF" strokeWidth={2.2} />
+                  <Text style={styles.popupCallOwnerBtnText}>Call Owner</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+
+            <View style={styles.cardDetailFooterBtns}>
+              {selectedCardEntry?.status === 'pending' && !selectedCardEntry.residentRejected && (
+                <TouchableOpacity
+                  style={styles.verificationAllowBtn}
+                  onPress={async () => {
+                    const id = selectedCardEntry.id;
+                    setSelectedCardEntry(null);
+                    await handleAllowIn(id);
+                  }}
+                  activeOpacity={0.85}
+                >
+                  <Check size={17} color="#FFFFFF" strokeWidth={2.4} />
+                  <Text style={styles.verificationAllowBtnText}>Allow Entry Now</Text>
+                </TouchableOpacity>
+              )}
+              <TouchableOpacity
+                style={styles.verificationSecondaryBtn}
+                onPress={() => setSelectedCardEntry(null)}
+                activeOpacity={0.8}
+              >
+                <Text style={styles.verificationSecondaryBtnText}>Close</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       {/* =========================================================================
           QR SCANNER SIMULATION MODAL
@@ -1258,11 +2212,13 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
                   return;
                 }
                 setScanModalOpen(false);
-                if (/^\d{4,6}$/.test(code)) {
-                  setOtpDigits(code);
-                  triggerValidation(code, 'otp');
+                const cleanCode = code.trim().toUpperCase();
+                if (/^\d{4,6}$/.test(cleanCode)) {
+                  setOtpDigits(cleanCode);
+                  triggerValidation(cleanCode, 'otp');
                 } else {
-                  triggerValidation(code, 'qr');
+                  setOtpDigits(cleanCode.replace(/[^A-Z0-9]/g, '').slice(0, 6));
+                  triggerValidation(cleanCode, 'qr');
                 }
               }}
               activeOpacity={0.85}
@@ -1513,6 +2469,9 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
                       setDropdownOpen(null);
                       setFlatSearchQuery('');
                       setFloorFlatPopupOpen(true);
+                      if (selectedPropertyId) {
+                        refreshLiveFloorResidents(selectedPropertyId);
+                      }
                     }}
                     activeOpacity={0.8}
                   >
@@ -1542,13 +2501,13 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
 
                 {selectedFlat && selectedResident ? (
                   <View style={styles.linkedResidentBox}>
-                    <View style={styles.linkedResidentHeader}>
-                      <User size={14} color="#059669" strokeWidth={1.75} />
-                      <Text style={styles.linkedResidentTitle}>Auto-Linked Resident on Residence App</Text>
-                    </View>
-                    <Text style={styles.linkedResidentName}>{selectedResident.resident}</Text>
+                    <Text style={styles.linkedResidentName}>
+                      {selectedResident.residentType === 'Tenant' ? 'Tenant Name' : 'Owner Name'} : {selectedResident.resident}
+                    </Text>
                     {selectedResident.phone ? (
-                      <Text style={styles.linkedResidentPhone}>{selectedResident.phone}</Text>
+                      <Text style={styles.linkedResidentPhone}>
+                        Phone : {selectedResident.phone}
+                      </Text>
                     ) : null}
                   </View>
                 ) : null}
@@ -1603,6 +2562,9 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
                                 onPress={() => {
                                   setSelectedFloor(flr.name);
                                   setSelectedFlat('');
+                                  if (selectedPropertyId) {
+                                    refreshLiveFloorResidents(selectedPropertyId);
+                                  }
                                 }}
                               >
                                 <Text style={[styles.floorSwitchTabText, active && styles.floorSwitchTabTextActive]}>
@@ -1616,6 +2578,13 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
                     </View>
 
                     {/* Clean Uniform Row & Column Grid of Flats */}
+                    {loadingFloorResidents ? (
+                      <View style={{ paddingVertical: 10, paddingHorizontal: 16 }}>
+                        <Text style={{ fontSize: 12, fontWeight: '600', color: '#2563EB' }}>
+                          Syncing live owner &amp; tenant data from SQL...
+                        </Text>
+                      </View>
+                    ) : null}
                     <ScrollView showsVerticalScrollIndicator contentContainerStyle={styles.matrixScrollContent}>
                       {(currentFloorObj ? [currentFloorObj] : currentFloors)
                         .map((flr) => {
@@ -1664,6 +2633,18 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
                                     >
                                       {flt.residentName ? flt.residentName.split(' ')[0] : 'Vacant'}
                                     </Text>
+                                    {flt.residentName && flt.residentType ? (
+                                      <Text
+                                        style={[
+                                          styles.flatCellResident,
+                                          { fontSize: 9, opacity: 0.85 },
+                                          isSelected && styles.flatCellResidentActive
+                                        ]}
+                                        numberOfLines={1}
+                                      >
+                                        {flt.residentType.includes('Tenant') ? 'Tenant' : flt.residentType}
+                                      </Text>
+                                    ) : null}
                                   </TouchableOpacity>
                                 );
                               })}
@@ -2204,13 +3185,22 @@ const styles = StyleSheet.create({
   },
 
   // ---------------------------------------------------------------------------
-  // FIRST SCREEN: OTP VIEW
+  // FIRST SCREEN: FIXED NON-SCROLL OTP VIEWPORT
   // ---------------------------------------------------------------------------
+  otpFixedViewport: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    overflow: 'hidden',
+  },
   otpScreenContainer: {
     padding: 16,
     paddingBottom: 100,
   },
   otpMainCard: {
+    width: '100%',
+    maxWidth: 460,
+    maxHeight: '100%',
     backgroundColor: 'rgba(255, 255, 255, 0.50)',
     borderRadius: 24,
     borderWidth: 1.5,
@@ -2388,6 +3378,205 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: '#FFFFFF',
     letterSpacing: 0.2,
+  },
+
+  otpInputTouchArea: {
+    position: 'relative',
+    width: '100%',
+  },
+  hiddenOtpTextInput: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 22,
+    opacity: 0,
+    zIndex: 3,
+    ...Platform.select({
+      web: {
+        outlineStyle: 'none',
+        cursor: 'text',
+      } as any,
+    }),
+  },
+  otpKeyboardHint: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#64748B',
+    textAlign: 'center',
+    marginTop: -6,
+    marginBottom: 12,
+  },
+  verificationPopupOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.56)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+    ...Platform.select({
+      web: {
+        backdropFilter: 'blur(6px)',
+        WebkitBackdropFilter: 'blur(6px)',
+      } as any,
+    }),
+  },
+  verificationPopupCard: {
+    width: '100%',
+    maxWidth: 400,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 24,
+    padding: 24,
+    alignItems: 'center',
+    borderWidth: 1.5,
+    position: 'relative',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 18 },
+    shadowOpacity: 0.22,
+    shadowRadius: 32,
+    elevation: 12,
+  },
+  verificationPopupCardSuccess: {
+    borderColor: '#A7F3D0',
+  },
+  verificationPopupCardError: {
+    borderColor: '#FECACA',
+  },
+  verificationPopupCloseBtn: {
+    position: 'absolute',
+    top: 14,
+    right: 14,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  verificationPopupIconBadge: {
+    width: 68,
+    height: 68,
+    borderRadius: 34,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 14,
+  },
+  verificationPopupIconSuccess: {
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+  },
+  verificationPopupIconError: {
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+  },
+  verificationPopupTitle: {
+    fontSize: 20,
+    fontWeight: '800',
+    textAlign: 'center',
+    marginBottom: 6,
+  },
+  verificationPopupTitleSuccess: {
+    color: '#065F46',
+  },
+  verificationPopupTitleError: {
+    color: '#B91C1C',
+  },
+  verificationPopupSubtitle: {
+    fontSize: 13.5,
+    color: '#475569',
+    textAlign: 'center',
+    lineHeight: 19,
+    marginBottom: 14,
+  },
+  verificationPopupCodePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    marginBottom: 14,
+  },
+  verificationPopupCodeText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#334155',
+    letterSpacing: 0.8,
+  },
+  verificationPopupDetailsBox: {
+    width: '100%',
+    backgroundColor: '#F0FDF4',
+    borderWidth: 1,
+    borderColor: '#BBF7D0',
+    borderRadius: 14,
+    padding: 12,
+    gap: 8,
+    marginBottom: 16,
+  },
+  verificationDetailRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 10,
+  },
+  verificationDetailLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#047857',
+  },
+  verificationDetailValue: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#064E3B',
+    textAlign: 'right',
+    flexShrink: 1,
+  },
+  verificationPopupActions: {
+    width: '100%',
+    gap: 10,
+  },
+  verificationAllowBtn: {
+    backgroundColor: '#059669',
+    borderRadius: 14,
+    paddingVertical: 13,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  verificationAllowBtnText: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: '#FFFFFF',
+    letterSpacing: 0.3,
+  },
+  verificationSecondaryBtn: {
+    backgroundColor: '#F1F5F9',
+    borderRadius: 14,
+    paddingVertical: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  verificationSecondaryBtnText: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: '#475569',
+  },
+  verificationRetryBtn: {
+    backgroundColor: '#DC2626',
+    borderRadius: 14,
+    paddingVertical: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  verificationRetryBtnText: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: '#FFFFFF',
   },
 
   // Verified Pass Display
@@ -2927,17 +4116,209 @@ const styles = StyleSheet.create({
     color: '#D97706',
   },
   manualAllowBtn: {
-    backgroundColor: 'rgba(255, 255, 255, 0.80)',
+    backgroundColor: 'rgba(255, 255, 255, 0.88)',
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.95)',
-    paddingHorizontal: 8,
-    paddingVertical: 5,
+    borderColor: 'rgba(203, 213, 225, 0.90)',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
     borderRadius: 8,
   },
   manualAllowBtnText: {
     fontSize: 11,
     fontWeight: '700',
     color: '#000000',
+  },
+  cardTopBadges: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  cardCallHintBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  cardCallHintText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#047857',
+  },
+  waitingBtnGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  ringResidentBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#D97706',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  ringResidentBtnText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  cardDetailPopupCard: {
+    width: '100%',
+    maxWidth: 420,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 22,
+    padding: 20,
+    borderWidth: 1.5,
+    borderColor: '#DBEAFE',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 18 },
+    shadowOpacity: 0.22,
+    shadowRadius: 32,
+    elevation: 12,
+  },
+  cardDetailHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginBottom: 14,
+    paddingRight: 28,
+  },
+  cardDetailAvatar: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  cardDetailTitle: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  cardDetailSub: {
+    fontSize: 12,
+    color: '#64748B',
+    marginTop: 2,
+  },
+  cardDetailMetaBox: {
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 14,
+    padding: 12,
+    gap: 8,
+    marginBottom: 12,
+  },
+  cardDetailMetaRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    gap: 10,
+  },
+  cardDetailMetaLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#64748B',
+  },
+  cardDetailMetaValue: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#0F172A',
+    textAlign: 'right',
+    flex: 1,
+  },
+  ownerContactCard: {
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    borderRadius: 14,
+    padding: 14,
+    marginBottom: 14,
+  },
+  ownerContactHeading: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    color: '#047857',
+    letterSpacing: 0.5,
+    marginBottom: 6,
+  },
+  ownerContactName: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: '#064E3B',
+  },
+  ownerContactPhone: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#047857',
+    marginTop: 3,
+    marginBottom: 10,
+  },
+  ringFeedbackPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#FEF3C7',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+    marginBottom: 10,
+  },
+  ringFeedbackText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#92400E',
+    flex: 1,
+  },
+  ownerActionBtnRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  popupRingBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#D97706',
+    borderRadius: 12,
+    paddingVertical: 11,
+  },
+  popupRingBtnText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  popupCallOwnerBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#059669',
+    borderRadius: 12,
+    paddingVertical: 11,
+  },
+  popupCallOwnerBtnText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  cardDetailFooterBtns: {
+    width: '100%',
+    gap: 8,
   },
 
   // IN Queue Actions

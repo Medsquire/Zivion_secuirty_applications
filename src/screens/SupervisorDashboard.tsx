@@ -37,7 +37,9 @@ import {
   X, 
   Activity,
   Truck,
-  UserCheck
+  UserCheck,
+  ChevronRight,
+  LayoutDashboard
 } from 'lucide-react-native';
 
 interface SupervisorDashboardProps {
@@ -45,6 +47,7 @@ interface SupervisorDashboardProps {
 }
 
 type TabType = 'logins' | 'vehicles' | 'employees';
+type MobilePageType = 'overview' | TabType;
 type ViewMode = 'cards' | 'table';
 
 // --- DATA STRUCTURES ---
@@ -108,13 +111,47 @@ const EMPLOYEE_RECORDS: EmployeeRecord[] = [];
 
 export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ navigation }) => {
   const { width } = useWindowDimensions();
+  const isSmallPhone = width < 380;
   const isDesktop = width >= 768;
   const isWide = width >= 1150;
 
+  const [mobilePage, setMobilePage] = useState<MobilePageType>(() => {
+    try {
+      const saved = typeof localStorage !== 'undefined' ? localStorage.getItem('bee_security_supervisor_page') : null;
+      if (saved === 'logins' || saved === 'vehicles' || saved === 'employees' || saved === 'overview') {
+        return saved;
+      }
+    } catch { /* ignore */ }
+    return 'overview';
+  });
   const [activeTab, setActiveTab] = useState<TabType>('logins');
   const [viewMode, setViewMode] = useState<ViewMode>('cards');
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
+
+  useEffect(() => {
+    securityApi.setSavedRoute('SupervisorDashboard');
+  }, []);
+
+  useEffect(() => {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('bee_security_supervisor_page', mobilePage);
+      }
+    } catch { /* ignore */ }
+    if (mobilePage !== 'overview') {
+      setActiveTab(mobilePage);
+    }
+  }, [mobilePage]);
+
+  const openSupervisorSection = (tab: TabType, filter = 'all') => {
+    setActiveTab(tab);
+    setStatusFilter(filter);
+    setSearchQuery('');
+    if (!isDesktop) {
+      setMobilePage(tab);
+    }
+  };
   const [loginRecords, setLoginRecords] = useState<LoginRecord[]>(LOGIN_RECORDS);
   const [vehicleRecords, setVehicleRecords] = useState<VehicleRecord[]>(VEHICLE_RECORDS);
   const [employeeRecords, setEmployeeRecords] = useState<EmployeeRecord[]>(EMPLOYEE_RECORDS);
@@ -359,7 +396,11 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
         <View style={styles.headerLeft}>
           {navigation && (
             <TouchableOpacity 
-              onPress={() => navigation.navigate('Login')}
+              onPress={async () => {
+                await securityApi.logout();
+                if (navigation.reset) navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
+                else navigation.navigate('Login');
+              }}
               style={styles.backBtn}
               activeOpacity={0.7}
             >
@@ -405,7 +446,11 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
 
           {navigation && (
             <TouchableOpacity 
-              onPress={() => navigation.navigate('Login')}
+              onPress={async () => {
+                await securityApi.logout();
+                if (navigation.reset) navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
+                else navigation.navigate('Login');
+              }}
               style={styles.exitBtn}
               activeOpacity={0.7}
             >
@@ -416,72 +461,209 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
       </View>
 
       <ScrollView 
-        contentContainerStyle={[styles.scrollContent, isDesktop && styles.scrollContentDesktop]} 
+        contentContainerStyle={[
+          styles.scrollContent,
+          !isDesktop && styles.scrollContentMobileWithDock,
+          isDesktop && styles.scrollContentDesktop
+        ]} 
         showsVerticalScrollIndicator={false}
       >
         
-        {/* Top KPI Metric Cards (Frosted Glass) */}
-        <View style={styles.metricsGrid}>
-          <Card style={[styles.metricCard, isDesktop && styles.metricCardDesktop]}>
-            <View style={styles.metricCardHeader}>
-              <View style={[styles.metricIconCircle, { backgroundColor: 'rgba(37, 99, 235, 0.12)' }]}>
-                <KeyRound size={18} color={colors.electricBlue} />
-              </View>
-              <View style={styles.kpiTag}>
-                <Text style={styles.kpiTagText}>LIVE SQL</Text>
-              </View>
-            </View>
-            <Text style={styles.metricValue}>{loginRecords.filter(l => l.status === 'active').length} / {loginRecords.length}</Text>
-            <Text style={styles.metricLabel}>Active Gate Logins</Text>
-            <Text style={styles.metricSub} numberOfLines={1}>Live deployment sessions</Text>
-          </Card>
-
-          <Card style={[styles.metricCard, isDesktop && styles.metricCardDesktop]}>
-            <View style={styles.metricCardHeader}>
-              <View style={[styles.metricIconCircle, { backgroundColor: 'rgba(16, 185, 129, 0.12)' }]}>
-                <Car size={18} color={colors.success} />
-              </View>
-              <View style={[styles.kpiTag, { backgroundColor: colors.dangerBg }]}>
-                <Text style={[styles.kpiTagText, { color: colors.danger }]}>{vehicleRecords.filter(v => v.status === 'overstay').length} OVERSTAY</Text>
-              </View>
-            </View>
-            <Text style={styles.metricValue}>{vehicleRecords.filter(v => v.status === 'inside').length} Inside</Text>
-            <Text style={styles.metricLabel}>Vehicles On-Site</Text>
-            <Text style={styles.metricSub} numberOfLines={1}>SQL + Gate Pass vehicles</Text>
-          </Card>
-
-          <Card style={[styles.metricCard, isDesktop && styles.metricCardDesktop]}>
-            <View style={styles.metricCardHeader}>
-              <View style={[styles.metricIconCircle, { backgroundColor: 'rgba(56, 164, 247, 0.15)' }]}>
-                <Users size={18} color={colors.primaryNavy} />
-              </View>
-              <View style={styles.kpiTag}>
-                <Text style={styles.kpiTagText}>{employeeRecords.filter(e => e.status === 'on_duty').length} ON DUTY</Text>
+        {/* Mobile Sub-Page Top Bar when viewing Logins / Vehicles / Staff page */}
+        {!isDesktop && mobilePage !== 'overview' && (
+          <View style={styles.mobileSubHeader}>
+            <TouchableOpacity
+              style={styles.mobileBackBtn}
+              onPress={() => {
+                setMobilePage('overview');
+                setSearchQuery('');
+                setStatusFilter('all');
+              }}
+              activeOpacity={0.8}
+            >
+              <ArrowLeft size={16} color={colors.primaryNavy} />
+              <Text style={styles.mobileBackBtnText}>Overview</Text>
+            </TouchableOpacity>
+            <View style={styles.mobileSubTitleWrap}>
+              <Text style={styles.mobileSubTitle} numberOfLines={1}>
+                {mobilePage === 'logins' ? 'Guard Logins' : mobilePage === 'vehicles' ? 'Vehicles On-Site' : 'Security Staff'}
+              </Text>
+              <View style={[styles.countBadge, styles.activeCountBadge]}>
+                <Text style={[styles.countBadgeText, styles.activeCountBadgeText]}>
+                  {mobilePage === 'logins' ? loginRecords.length : mobilePage === 'vehicles' ? vehicleRecords.length : employeeRecords.length}
+                </Text>
               </View>
             </View>
-            <Text style={styles.metricValue}>{employeeRecords.length} Staff</Text>
-            <Text style={styles.metricLabel}>Security Personnel</Text>
-            <Text style={styles.metricSub} numberOfLines={1}>SQL deployment roster</Text>
-          </Card>
+          </View>
+        )}
 
-          <Card style={[styles.metricCard, isDesktop && styles.metricCardDesktop]}>
-            <View style={styles.metricCardHeader}>
-              <View style={[styles.metricIconCircle, { backgroundColor: 'rgba(217, 119, 6, 0.12)' }]}>
-                <Activity size={18} color={colors.warning} />
-              </View>
-              <View style={styles.kpiTag}>
-                <Text style={styles.kpiTagText}>STABLE</Text>
-              </View>
-            </View>
-            <Text style={styles.metricValue}>0 Critical</Text>
-            <Text style={styles.metricLabel}>Security Alerts</Text>
-            <Text style={styles.metricSub} numberOfLines={1}>All perimeters audited</Text>
-          </Card>
-        </View>
+        {/* Top KPI Metric Cards (Overview Page on Mobile, Always Visible on Desktop) */}
+        {(isDesktop || mobilePage === 'overview') && (
+          <View style={styles.metricsGrid}>
+            <TouchableOpacity
+              activeOpacity={0.85}
+              onPress={() => openSupervisorSection('logins', 'all')}
+              style={[styles.metricCardTouch, isDesktop ? styles.metricCardDesktop : styles.metricCardMobile, isSmallPhone && styles.metricCardSmall]}
+            >
+              <Card style={styles.metricCardInner}>
+                <View style={styles.metricCardHeader}>
+                  <View style={[styles.metricIconCircle, { backgroundColor: 'rgba(37, 99, 235, 0.12)' }]}>
+                    <KeyRound size={18} color={colors.electricBlue} />
+                  </View>
+                  <View style={styles.kpiTag}>
+                    <Text style={styles.kpiTagText}>LIVE SQL</Text>
+                  </View>
+                </View>
+                <Text style={styles.metricValue}>{loginRecords.filter(l => l.status === 'active').length} / {loginRecords.length}</Text>
+                <Text style={styles.metricLabel}>Active Gate Logins</Text>
+                <Text style={styles.metricSub} numberOfLines={1}>Live deployment sessions</Text>
+              </Card>
+            </TouchableOpacity>
 
+            <TouchableOpacity
+              activeOpacity={0.85}
+              onPress={() => openSupervisorSection('vehicles', 'all')}
+              style={[styles.metricCardTouch, isDesktop ? styles.metricCardDesktop : styles.metricCardMobile, isSmallPhone && styles.metricCardSmall]}
+            >
+              <Card style={styles.metricCardInner}>
+                <View style={styles.metricCardHeader}>
+                  <View style={[styles.metricIconCircle, { backgroundColor: 'rgba(16, 185, 129, 0.12)' }]}>
+                    <Car size={18} color={colors.success} />
+                  </View>
+                  <View style={[styles.kpiTag, { backgroundColor: colors.dangerBg }]}>
+                    <Text style={[styles.kpiTagText, { color: colors.danger }]}>{vehicleRecords.filter(v => v.status === 'overstay').length} OVERSTAY</Text>
+                  </View>
+                </View>
+                <Text style={styles.metricValue}>{vehicleRecords.filter(v => v.status === 'inside').length} Inside</Text>
+                <Text style={styles.metricLabel}>Vehicles On-Site</Text>
+                <Text style={styles.metricSub} numberOfLines={1}>SQL + Gate Pass vehicles</Text>
+              </Card>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              activeOpacity={0.85}
+              onPress={() => openSupervisorSection('employees', 'all')}
+              style={[styles.metricCardTouch, isDesktop ? styles.metricCardDesktop : styles.metricCardMobile, isSmallPhone && styles.metricCardSmall]}
+            >
+              <Card style={styles.metricCardInner}>
+                <View style={styles.metricCardHeader}>
+                  <View style={[styles.metricIconCircle, { backgroundColor: 'rgba(56, 164, 247, 0.15)' }]}>
+                    <Users size={18} color={colors.primaryNavy} />
+                  </View>
+                  <View style={styles.kpiTag}>
+                    <Text style={styles.kpiTagText}>{employeeRecords.filter(e => e.status === 'on_duty').length} ON DUTY</Text>
+                  </View>
+                </View>
+                <Text style={styles.metricValue}>{employeeRecords.length} Staff</Text>
+                <Text style={styles.metricLabel}>Security Personnel</Text>
+                <Text style={styles.metricSub} numberOfLines={1}>SQL deployment roster</Text>
+              </Card>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              activeOpacity={0.85}
+              onPress={() => openSupervisorSection('vehicles', 'overstay')}
+              style={[styles.metricCardTouch, isDesktop ? styles.metricCardDesktop : styles.metricCardMobile, isSmallPhone && styles.metricCardSmall]}
+            >
+              <Card style={styles.metricCardInner}>
+                <View style={styles.metricCardHeader}>
+                  <View style={[styles.metricIconCircle, { backgroundColor: 'rgba(217, 119, 6, 0.12)' }]}>
+                    <Activity size={18} color={colors.warning} />
+                  </View>
+                  <View style={styles.kpiTag}>
+                    <Text style={styles.kpiTagText}>
+                      {vehicleRecords.filter(v => v.status === 'overstay').length > 0 ? 'ALERT' : 'STABLE'}
+                    </Text>
+                  </View>
+                </View>
+                <Text style={styles.metricValue}>{vehicleRecords.filter(v => v.status === 'overstay').length} Critical</Text>
+                <Text style={styles.metricLabel}>Security Alerts</Text>
+                <Text style={styles.metricSub} numberOfLines={1}>All perimeters audited</Text>
+              </Card>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {/* Mobile Overview Page: Clean Operations Directory Cards (Separate Pages Navigation) */}
+        {!isDesktop && mobilePage === 'overview' && (
+          <View style={styles.mobileDirectoryList}>
+            <Text style={styles.mobileSectionHeading}>COMMAND TABLES &amp; REGISTERS</Text>
+
+            <TouchableOpacity
+              activeOpacity={0.85}
+              onPress={() => openSupervisorSection('logins', 'all')}
+              style={styles.mobileDirectoryCard}
+            >
+              <View style={[styles.mobileDirIcon, { backgroundColor: 'rgba(37, 99, 235, 0.12)' }]}>
+                <KeyRound size={20} color={colors.electricBlue} />
+              </View>
+              <View style={styles.mobileDirText}>
+                <Text style={styles.mobileDirTitle}>Guard Logins &amp; Gate Terminals</Text>
+                <Text style={styles.mobileDirSub}>
+                  {loginRecords.filter(l => l.status === 'active').length} active sessions • Open table &amp; cards view
+                </Text>
+              </View>
+              <View style={styles.mobileDirRight}>
+                <View style={styles.mobileDirBadge}>
+                  <Text style={styles.mobileDirBadgeText}>{loginRecords.length}</Text>
+                </View>
+                <ChevronRight size={18} color={colors.secondaryText} />
+              </View>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              activeOpacity={0.85}
+              onPress={() => openSupervisorSection('vehicles', 'all')}
+              style={styles.mobileDirectoryCard}
+            >
+              <View style={[styles.mobileDirIcon, { backgroundColor: 'rgba(16, 185, 129, 0.12)' }]}>
+                <Car size={20} color={colors.success} />
+              </View>
+              <View style={styles.mobileDirText}>
+                <Text style={styles.mobileDirTitle}>Vehicles On-Site Register</Text>
+                <Text style={styles.mobileDirSub}>
+                  {vehicleRecords.filter(v => v.status === 'inside').length} inside • {vehicleRecords.filter(v => v.status === 'overstay').length} overstay
+                </Text>
+              </View>
+              <View style={styles.mobileDirRight}>
+                <View style={styles.mobileDirBadge}>
+                  <Text style={styles.mobileDirBadgeText}>{vehicleRecords.length}</Text>
+                </View>
+                <ChevronRight size={18} color={colors.secondaryText} />
+              </View>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              activeOpacity={0.85}
+              onPress={() => openSupervisorSection('employees', 'all')}
+              style={styles.mobileDirectoryCard}
+            >
+              <View style={[styles.mobileDirIcon, { backgroundColor: 'rgba(56, 164, 247, 0.15)' }]}>
+                <Users size={20} color={colors.primaryNavy} />
+              </View>
+              <View style={styles.mobileDirText}>
+                <Text style={styles.mobileDirTitle}>Security Employees &amp; Duty Roster</Text>
+                <Text style={styles.mobileDirSub}>
+                  {employeeRecords.filter(e => e.status === 'on_duty').length} on duty • Call &amp; radio intercom
+                </Text>
+              </View>
+              <View style={styles.mobileDirRight}>
+                <View style={styles.mobileDirBadge}>
+                  <Text style={styles.mobileDirBadgeText}>{employeeRecords.length}</Text>
+                </View>
+                <ChevronRight size={18} color={colors.secondaryText} />
+              </View>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {/* Desktop Unified Dock OR Mobile Sub-Page Controls + Table/Cards */}
+        {(isDesktop || mobilePage !== 'overview') && (
+          <>
         {/* Floating Dock Control Bar */}
         <View style={[styles.controlDock, !isDesktop && styles.controlDockMobile]}>
-          {/* Scrollable Entity Tabs on Mobile */}
+          {/* Entity Tabs visible on Desktop/Tablet (on Mobile, user switches via sub-page / bottom bar cleanly without clipping) */}
+          {isDesktop && (
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
@@ -536,6 +718,7 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
               </View>
             </TouchableOpacity>
           </ScrollView>
+          )}
 
           {/* View Mode Switcher: Cards View vs Table View */}
           <View style={[styles.viewModeContainer, !isDesktop && styles.viewModeContainerMobile]}>
@@ -564,8 +747,8 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
         </View>
 
         {/* Search & Filter Toolbar */}
-        <View style={styles.toolbarRow}>
-          <View style={styles.searchBarWrapper}>
+        <View style={[styles.toolbarRow, !isDesktop && styles.toolbarRowMobile]}>
+          <View style={[styles.searchBarWrapper, !isDesktop && styles.searchBarWrapperMobile]}>
             <Search size={16} color={colors.secondaryText} style={styles.searchIcon} />
             <TextInput
               style={styles.searchInput}
@@ -607,7 +790,7 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
                   onPress={() => setStatusFilter('active')}
                 >
                   <Text style={[styles.filterPillText, statusFilter === 'active' && styles.activeFilterPillText]}>
-                    Active Now (5)
+                    Active Now ({loginRecords.filter(l => l.status === 'active').length})
                   </Text>
                 </TouchableOpacity>
                 <TouchableOpacity
@@ -615,7 +798,7 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
                   onPress={() => setStatusFilter('break')}
                 >
                   <Text style={[styles.filterPillText, statusFilter === 'break' && styles.activeFilterPillText]}>
-                    On Break (1)
+                    On Break ({loginRecords.filter(l => l.status === 'break').length})
                   </Text>
                 </TouchableOpacity>
               </>
@@ -628,7 +811,7 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
                   onPress={() => setStatusFilter('inside')}
                 >
                   <Text style={[styles.filterPillText, statusFilter === 'inside' && styles.activeFilterPillText]}>
-                    Currently Inside (7)
+                    Inside ({vehicleRecords.filter(v => v.status === 'inside').length})
                   </Text>
                 </TouchableOpacity>
                 <TouchableOpacity
@@ -636,7 +819,7 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
                   onPress={() => setStatusFilter('overstay')}
                 >
                   <Text style={[styles.filterPillText, statusFilter === 'overstay' && styles.activeFilterPillText]}>
-                    ⚠️ Overstay (1)
+                    Overstay ({vehicleRecords.filter(v => v.status === 'overstay').length})
                   </Text>
                 </TouchableOpacity>
                 <TouchableOpacity
@@ -644,7 +827,7 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
                   onPress={() => setStatusFilter('exited')}
                 >
                   <Text style={[styles.filterPillText, statusFilter === 'exited' && styles.activeFilterPillText]}>
-                    Exited (1)
+                    Exited ({vehicleRecords.filter(v => v.status === 'exited').length})
                   </Text>
                 </TouchableOpacity>
               </>
@@ -657,7 +840,7 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
                   onPress={() => setStatusFilter('on_duty')}
                 >
                   <Text style={[styles.filterPillText, statusFilter === 'on_duty' && styles.activeFilterPillText]}>
-                    On Duty (5)
+                    On Duty ({employeeRecords.filter(e => e.status === 'on_duty').length})
                   </Text>
                 </TouchableOpacity>
                 <TouchableOpacity
@@ -665,7 +848,7 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
                   onPress={() => setStatusFilter('patrolling')}
                 >
                   <Text style={[styles.filterPillText, statusFilter === 'patrolling' && styles.activeFilterPillText]}>
-                    Patrolling (1)
+                    Patrolling ({employeeRecords.filter(e => e.status === 'patrolling').length})
                   </Text>
                 </TouchableOpacity>
                 <TouchableOpacity
@@ -673,7 +856,7 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
                   onPress={() => setStatusFilter('break')}
                 >
                   <Text style={[styles.filterPillText, statusFilter === 'break' && styles.activeFilterPillText]}>
-                    On Break (1)
+                    On Break ({employeeRecords.filter(e => e.status === 'break').length})
                   </Text>
                 </TouchableOpacity>
               </>
@@ -1295,7 +1478,42 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
           )
         )}
 
+          </>
+        )}
+
       </ScrollView>
+
+      {/* Mobile Bottom Navigation Bar (Dedicated Pages Across All Mobile Resolutions) */}
+      {!isDesktop && (
+        <View style={styles.mobileBottomBar}>
+          {[
+            { key: 'overview' as MobilePageType, label: 'Overview', icon: LayoutDashboard },
+            { key: 'logins' as MobilePageType, label: 'Logins', icon: KeyRound, count: loginRecords.length },
+            { key: 'vehicles' as MobilePageType, label: 'Vehicles', icon: Car, count: vehicleRecords.length },
+            { key: 'employees' as MobilePageType, label: 'Staff', icon: Users, count: employeeRecords.length },
+          ].map((item) => {
+            const active = mobilePage === item.key;
+            const IconComp = item.icon;
+            return (
+              <TouchableOpacity
+                key={item.key}
+                style={[styles.mobileBottomItem, active && styles.mobileBottomItemActive]}
+                onPress={() => {
+                  setMobilePage(item.key);
+                  setSearchQuery('');
+                  setStatusFilter('all');
+                }}
+                activeOpacity={0.8}
+              >
+                <IconComp size={16} color={active ? colors.electricBlue : colors.secondaryText} />
+                <Text style={[styles.mobileBottomText, active && styles.mobileBottomTextActive]} numberOfLines={1}>
+                  {item.label}{item.count !== undefined ? ` (${item.count})` : ''}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+      )}
     </SafeAreaView>
   );
 };
@@ -1451,6 +1669,9 @@ const styles = StyleSheet.create({
     padding: 12,
     paddingBottom: 40,
   },
+  scrollContentMobileWithDock: {
+    paddingBottom: 88,
+  },
   scrollContentDesktop: {
     padding: 24,
     maxWidth: 1440,
@@ -1458,21 +1679,179 @@ const styles = StyleSheet.create({
     width: '100%',
   },
 
+  // Mobile Sub-Page Header & Overview Directory
+  mobileSubHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    marginBottom: 12,
+  },
+  mobileBackBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(255, 255, 255, 0.88)',
+    borderWidth: 1,
+    borderColor: 'rgba(226, 232, 240, 0.95)',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+  },
+  mobileBackBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.primaryNavy,
+  },
+  mobileSubTitleWrap: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 6,
+  },
+  mobileSubTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: colors.primaryNavy,
+  },
+  mobileDirectoryList: {
+    gap: 10,
+    marginTop: 4,
+  },
+  mobileSectionHeading: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: colors.secondaryText,
+    letterSpacing: 0.6,
+    marginBottom: 2,
+    paddingHorizontal: 2,
+  },
+  mobileDirectoryCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: 'rgba(255, 255, 255, 0.88)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.95)',
+    borderRadius: 16,
+    padding: 14,
+    ...Platform.select({
+      web: {
+        boxShadow: '0 6px 18px -4px rgba(37, 99, 235, 0.10)',
+      } as any,
+    }),
+  },
+  mobileDirIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  mobileDirText: {
+    flex: 1,
+    minWidth: 0,
+  },
+  mobileDirTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: colors.primaryNavy,
+  },
+  mobileDirSub: {
+    fontSize: 11,
+    color: colors.secondaryText,
+    marginTop: 2,
+  },
+  mobileDirRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 0,
+  },
+  mobileDirBadge: {
+    backgroundColor: 'rgba(37, 99, 235, 0.12)',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+  },
+  mobileDirBadgeText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: colors.electricBlue,
+  },
+  mobileBottomBar: {
+    position: 'absolute',
+    left: 10,
+    right: 10,
+    bottom: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'rgba(255, 255, 255, 0.95)',
+    borderRadius: 18,
+    padding: 5,
+    borderWidth: 1,
+    borderColor: 'rgba(226, 232, 240, 0.95)',
+    gap: 4,
+    ...Platform.select({
+      web: {
+        backdropFilter: 'blur(16px)',
+        WebkitBackdropFilter: 'blur(16px)',
+        boxShadow: '0 10px 28px -4px rgba(15, 23, 42, 0.16)',
+      } as any,
+    }),
+  },
+  mobileBottomItem: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 7,
+    paddingHorizontal: 2,
+    borderRadius: 12,
+    gap: 3,
+  },
+  mobileBottomItemActive: {
+    backgroundColor: 'rgba(239, 246, 255, 0.95)',
+    borderWidth: 1,
+    borderColor: 'rgba(191, 219, 254, 0.9)',
+  },
+  mobileBottomText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: colors.secondaryText,
+  },
+  mobileBottomTextActive: {
+    color: colors.electricBlue,
+    fontWeight: '800',
+  },
+
   // KPI Metrics Grid
   metricsGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 8,
-    marginBottom: 12,
+    gap: 10,
+    marginBottom: 14,
   },
-  metricCard: {
-    width: '48.6%',
-    padding: 10,
-    marginBottom: 0,
+  metricCardTouch: {
+    flexGrow: 1,
+  },
+  metricCardMobile: {
+    flexBasis: '47%',
+    minWidth: 145,
+  },
+  metricCardSmall: {
+    flexBasis: '46%',
+    minWidth: 132,
   },
   metricCardDesktop: {
-    width: '23.8%',
-    padding: 14,
+    flexBasis: '23%',
+    minWidth: 170,
+  },
+  metricCardInner: {
+    padding: 12,
+    marginBottom: 0,
+    height: '100%',
   },
   metricCardHeader: {
     flexDirection: 'row',
@@ -1645,6 +2024,11 @@ const styles = StyleSheet.create({
     gap: 10,
     marginBottom: 16,
   },
+  toolbarRowMobile: {
+    flexDirection: 'column',
+    alignItems: 'stretch',
+    gap: 8,
+  },
   searchBarWrapper: {
     flex: 1,
     minWidth: 260,
@@ -1661,6 +2045,11 @@ const styles = StyleSheet.create({
         boxShadow: '0 2px 8px rgba(37, 99, 235, 0.05)',
       } as any,
     }),
+  },
+  searchBarWrapperMobile: {
+    flex: 0,
+    minWidth: 0,
+    width: '100%',
   },
   searchIcon: {
     marginRight: 8,
