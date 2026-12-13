@@ -148,6 +148,8 @@ async function attemptRefresh(): Promise<string> {
   return inFlightRefresh;
 }
 
+const inFlightGets = new Map<string, Promise<Record<string, unknown>>>();
+
 async function restFetch(path: string, options: {
   method?: string;
   body?: unknown;
@@ -156,6 +158,7 @@ async function restFetch(path: string, options: {
 } = {}, _retried = false): Promise<Record<string, unknown>> {
   if (!REST_API_BASE) throw new Error('REST API base URL is not configured.');
   const { method = 'GET', body, headers = {}, auth = true } = options;
+  const upperMethod = String(method || 'GET').toUpperCase();
 
   const reqHeaders: Record<string, string> = { ...headers };
   let reqBody: string | FormData | undefined;
@@ -166,33 +169,48 @@ async function restFetch(path: string, options: {
     reqBody = body;
   }
 
+  let token = '';
   if (auth) {
-    const token = getAccessToken();
+    token = getAccessToken();
     if (token) reqHeaders['Authorization'] = `Bearer ${token}`;
   }
 
-  const res = await fetch(`${REST_API_BASE}${path}`, {
-    method,
-    headers: reqHeaders,
-    ...(reqBody !== undefined ? { body: reqBody } : {})
-  });
-
-  if (res.status === 401 && auth && !_retried) {
-    await attemptRefresh();
-    return restFetch(path, options, true);
+  const url = `${REST_API_BASE}${path}`;
+  const dedupeKey = upperMethod === 'GET' && !_retried ? `REST:${url}:${token || 'anon'}` : '';
+  if (dedupeKey && inFlightGets.has(dedupeKey)) {
+    return inFlightGets.get(dedupeKey)!;
   }
 
-  const text = await res.text();
-  let payload: Record<string, unknown> = {};
-  try { payload = text ? JSON.parse(text) : {}; } catch { payload = { message: text }; }
+  const exec = (async () => {
+    const res = await fetch(url, {
+      method: upperMethod,
+      headers: reqHeaders,
+      ...(reqBody !== undefined ? { body: reqBody } : {})
+    });
 
-  if (!res.ok || payload?.success === false) {
-    const msg = (payload?.message as string) || `Request failed (${res.status})`;
-    const err = new Error(msg);
-    (err as Error & { status?: number }).status = res.status;
-    throw err;
+    if (res.status === 401 && auth && !_retried) {
+      await attemptRefresh();
+      return restFetch(path, options, true);
+    }
+
+    const text = await res.text();
+    let payload: Record<string, unknown> = {};
+    try { payload = text ? JSON.parse(text) : {}; } catch { payload = { message: text }; }
+
+    if (!res.ok || payload?.success === false) {
+      const msg = (payload?.message as string) || `Request failed (${res.status})`;
+      const err = new Error(msg);
+      (err as Error & { status?: number }).status = res.status;
+      throw err;
+    }
+    return payload;
+  })();
+
+  if (dedupeKey) {
+    inFlightGets.set(dedupeKey, exec);
+    exec.finally(() => inFlightGets.delete(dedupeKey));
   }
-  return payload;
+  return exec;
 }
 
 async function webFetch(path: string, options: {
@@ -203,10 +221,12 @@ async function webFetch(path: string, options: {
 } = {}): Promise<Record<string, unknown>> {
   if (!WEB_API_BASE) throw new Error('Web API base URL is not configured.');
   const { method = 'GET', body, headers = {}, auth = true } = options;
+  const upperMethod = String(method || 'GET').toUpperCase();
 
   const reqHeaders: Record<string, string> = { ...headers };
+  let token = '';
   if (auth) {
-    const token = getAccessToken();
+    token = getAccessToken();
     if (token && !reqHeaders['Authorization']) reqHeaders['Authorization'] = `Bearer ${token}`;
   }
   let reqBody: string | FormData | undefined;
@@ -217,23 +237,37 @@ async function webFetch(path: string, options: {
     reqBody = body;
   }
 
-  const res = await fetch(`${WEB_API_BASE}${path}`, {
-    method,
-    headers: reqHeaders,
-    ...(reqBody !== undefined ? { body: reqBody } : {})
-  });
-
-  const text = await res.text();
-  let payload: Record<string, unknown> = {};
-  try { payload = text ? JSON.parse(text) : {}; } catch { payload = { message: text }; }
-
-  if (!res.ok || payload?.success === false) {
-    const msg = (payload?.message as string) || `Web API error (${res.status})`;
-    const err = new Error(msg);
-    (err as Error & { status?: number }).status = res.status;
-    throw err;
+  const url = `${WEB_API_BASE}${path}`;
+  const dedupeKey = upperMethod === 'GET' ? `WEB:${url}:${token || 'anon'}` : '';
+  if (dedupeKey && inFlightGets.has(dedupeKey)) {
+    return inFlightGets.get(dedupeKey)!;
   }
-  return payload;
+
+  const exec = (async () => {
+    const res = await fetch(url, {
+      method: upperMethod,
+      headers: reqHeaders,
+      ...(reqBody !== undefined ? { body: reqBody } : {})
+    });
+
+    const text = await res.text();
+    let payload: Record<string, unknown> = {};
+    try { payload = text ? JSON.parse(text) : {}; } catch { payload = { message: text }; }
+
+    if (!res.ok || payload?.success === false) {
+      const msg = (payload?.message as string) || `Web API error (${res.status})`;
+      const err = new Error(msg);
+      (err as Error & { status?: number }).status = res.status;
+      throw err;
+    }
+    return payload;
+  })();
+
+  if (dedupeKey) {
+    inFlightGets.set(dedupeKey, exec);
+    exec.finally(() => inFlightGets.delete(dedupeKey));
+  }
+  return exec;
 }
 
 // ─── API surface ─────────────────────────────────────────────────────────────

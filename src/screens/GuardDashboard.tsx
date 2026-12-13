@@ -761,6 +761,9 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
   }, [currentScreen, visitorPage, activeQueue, debouncedSearch]);
 
   // Background check on OTP/Profile screens so Resident gate approvals still ring & push-notify Guard
+  const propertiesListRef = useRef(propertiesList);
+  propertiesListRef.current = propertiesList;
+
   useEffect(() => {
     if (currentScreen === 'visitors') return;
     let cancelled = false;
@@ -776,7 +779,7 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
         });
         if (cancelled) return;
         const items = Array.isArray(res?.items) ? res.items : [];
-        detectResidentApprovals(mapAccessRequests(items, propertiesList));
+        detectResidentApprovals(mapAccessRequests(items, propertiesListRef.current));
         loadGuardCounts();
       } catch {
         // ignore background check error
@@ -790,7 +793,7 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
       cancelled = true;
       clearInterval(timer);
     };
-  }, [currentScreen, propertiesList]);
+  }, [currentScreen]);
 
   // ---------------------------------------------------------------------------
   // FIRST SCREEN: OTP STATE & ACTIONS

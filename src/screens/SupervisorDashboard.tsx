@@ -473,8 +473,12 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
     };
   };
 
+  const countsLoadedRef = useRef(false);
+  const pageFetchInFlightRef = useRef(false);
+
   // Dedicated Count API call (separate from list/table APIs)
   const loadCounts = async () => {
+    countsLoadedRef.current = true;
     try {
       const [restCounts, sqlCounts] = await Promise.all([
         securityApi.getSecurityCounts().catch(() => ({} as Record<string, number>)),
@@ -504,10 +508,12 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
 
   // Fetch ONLY the APIs needed for the currently visible page
   const loadActivePageData = async (showShimmer = false, refreshCounts = false) => {
+    if (!showShimmer && pageFetchInFlightRef.current) return;
     if (mobilePage === 'profile') {
       setInitialLoading(false);
       return;
     }
+    pageFetchInFlightRef.current = true;
     if (showShimmer) setInitialLoading(true);
     try {
       if (refreshCounts) {
@@ -708,22 +714,21 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
     } catch {
       // ignore fetch failures
     } finally {
+      pageFetchInFlightRef.current = false;
       setInitialLoading(false);
     }
   };
 
   useEffect(() => {
-    loadCounts();
-  }, []);
-
-  useEffect(() => {
-    loadActivePageData(true, mobilePage === 'overview');
+    loadActivePageData(true, !countsLoadedRef.current || mobilePage === 'overview');
   }, [mobilePage, currentPage, statusFilter, debouncedSearch, selectedDate, isDesktop]);
 
   useEffect(() => {
     if (mobilePage === 'profile') return;
     const timer = setInterval(() => {
-      loadActivePageData(false, mobilePage === 'overview');
+      if (typeof document === 'undefined' || !document.hidden) {
+        loadActivePageData(false, mobilePage === 'overview');
+      }
     }, 10000);
     return () => clearInterval(timer);
   }, [mobilePage, currentPage, statusFilter, debouncedSearch, selectedDate, isDesktop]);
