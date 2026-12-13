@@ -32,6 +32,8 @@ import {
   getSecurityPushPermission,
   requestSecurityPushPermission,
   sendSecurityPushNotification,
+  registerSecurityPushServiceWorker,
+  subscribeSecurityWebPush,
 } from '../utils/securityNotifications';
 import { 
   Users,
@@ -191,13 +193,28 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
 
   useEffect(() => {
     initSecurityAudioUnlock();
+    registerSecurityPushServiceWorker();
+    const token = securityApi.getAccessToken();
+    const userObj = securityApi.getStoredUser();
+    if (token) {
+      subscribeSecurityWebPush({
+        restBase: securityApi.REST_API_BASE,
+        token,
+        propertyId: String(userObj?.propertyId || ''),
+      });
+    }
   }, []);
 
   const handleEnableSupPushAlerts = async () => {
-    const res = await requestSecurityPushPermission();
+    const userObj = securityApi.getStoredUser();
+    const res = await requestSecurityPushPermission({
+      restBase: securityApi.REST_API_BASE,
+      token: securityApi.getAccessToken(),
+      propertyId: String(userObj?.propertyId || ''),
+    });
     setPushPerm(res);
     if (res === 'granted') {
-      Alert.alert('Push & Ring Enabled', 'Supervisor notifications and gate approval rings are active.');
+      Alert.alert('Push & Ring Enabled', 'Supervisor notifications and gate approval rings are active (even in background).');
     } else if (res === 'denied') {
       Alert.alert('Notifications Blocked', 'Please allow notifications in your browser site settings.');
     } else {

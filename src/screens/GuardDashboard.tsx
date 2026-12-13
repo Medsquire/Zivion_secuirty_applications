@@ -23,6 +23,8 @@ import {
   getSecurityPushPermission,
   requestSecurityPushPermission,
   sendSecurityPushNotification,
+  registerSecurityPushServiceWorker,
+  subscribeSecurityWebPush,
 } from '../utils/securityNotifications';
 import { SecuritySidebar, SecuritySidebarNavItem } from '../components/SecuritySidebar';
 import { SecurityProfileView } from '../components/SecurityProfileView';
@@ -257,13 +259,26 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
 
   useEffect(() => {
     initSecurityAudioUnlock();
+    registerSecurityPushServiceWorker();
+    const token = securityApi.getAccessToken();
+    if (token) {
+      subscribeSecurityWebPush({
+        restBase: securityApi.REST_API_BASE,
+        token,
+        propertyId: String(storedAuthUser?.propertyId || ''),
+      });
+    }
   }, []);
 
   const handleTogglePushAlerts = async () => {
-    const res = await requestSecurityPushPermission();
+    const res = await requestSecurityPushPermission({
+      restBase: securityApi.REST_API_BASE,
+      token: securityApi.getAccessToken(),
+      propertyId: String(selectedPropertyId || storedAuthUser?.propertyId || ''),
+    });
     setPushPerm(res);
     if (res === 'granted') {
-      Alert.alert('Push & Ring Enabled', 'Gate notifications and ring alerts are active.');
+      Alert.alert('Push & Ring Enabled', 'Gate notifications and ring alerts are active (even in background).');
     } else if (res === 'denied') {
       Alert.alert('Notifications Blocked', 'Please allow notifications in your browser site settings to receive push alerts.');
     } else {

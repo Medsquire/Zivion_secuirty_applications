@@ -1,0 +1,17 @@
+{
+  "name": "BEE Property Security Portal",
+  "short_name": "BEE Security",
+  "description": "Gate security and supervisor portal for visitor entry and gate pass verification.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#EFF6FF",
+  "theme_color": "#2563EB",
+  "icons": [
+    {
+      "src": "/favicon.ico",
+      "sizes": "any",
+      "type": "image/x-icon"
+    }
+  ]
+}

@@ -40,7 +40,7 @@ export function playSecurityGateRing(kind: 'approved' | 'arrival' | 'ring' = 'ap
     const now = ctx.currentTime;
     const notes =
       kind === 'approved'
-        ? [587.33, 783.99, 1046.5] // uplifting chime when resident approves gate pass
+        ? [587.33, 783.99, 1046.5]
         : kind === 'ring'
           ? [880, 1046.5]
           : [659.25, 880];
@@ -71,7 +71,81 @@ export function getSecurityPushPermission(): PushPermissionState {
   return (window as any).Notification.permission as PushPermissionState;
 }
 
-export async function requestSecurityPushPermission(): Promise<PushPermissionState> {
+function urlBase64ToUint8Array(base64String: string): Uint8Array {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = window.atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; i += 1) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
+
+export async function registerSecurityPushServiceWorker(): Promise<ServiceWorkerRegistration | null> {
+  if (Platform.OS !== 'web' || typeof window === 'undefined' || !('serviceWorker' in navigator)) {
+    return null;
+  }
+  try {
+    return await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+  } catch {
+    return null;
+  }
+}
+
+export async function subscribeSecurityWebPush(opts: {
+  restBase: string;
+  token: string;
+  propertyId?: string;
+}): Promise<boolean> {
+  if (Platform.OS !== 'web' || typeof window === 'undefined' || !('serviceWorker' in navigator) || !('PushManager' in window)) {
+    return false;
+  }
+  if (getSecurityPushPermission() !== 'granted') return false;
+  const cleanBase = String(opts.restBase || '').replace(/\/+$/, '');
+  if (!cleanBase || !opts.token) return false;
+
+  try {
+    await registerSecurityPushServiceWorker();
+    const reg = await navigator.serviceWorker.ready;
+    if (!reg?.pushManager) return false;
+
+    const keyRes = await fetch(`${cleanBase}/api/v1/push/vapid-public-key`);
+    const keyPayload = await keyRes.json().catch(() => ({}));
+    const publicKey = keyPayload?.data?.publicKey;
+    if (!publicKey) return false;
+
+    let subscription = await reg.pushManager.getSubscription();
+    if (!subscription) {
+      subscription = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(publicKey) as unknown as BufferSource
+      });
+    }
+
+    await fetch(`${cleanBase}/api/v1/push/subscribe`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${opts.token}`
+      },
+      body: JSON.stringify({
+        subscription: subscription.toJSON ? subscription.toJSON() : subscription,
+        portal: 'SECURITY',
+        propertyId: String(opts.propertyId || '')
+      })
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function requestSecurityPushPermission(pushContext?: {
+  restBase: string;
+  token: string;
+  propertyId?: string;
+}): Promise<PushPermissionState> {
   if (Platform.OS !== 'web' || typeof window === 'undefined' || typeof (window as any).Notification === 'undefined') {
     return 'unsupported';
   }
@@ -80,6 +154,9 @@ export async function requestSecurityPushPermission(): Promise<PushPermissionSta
     const perm = (await (window as any).Notification.requestPermission()) as PushPermissionState;
     if (perm === 'granted') {
       playSecurityGateRing('approved');
+      if (pushContext) {
+        await subscribeSecurityWebPush(pushContext);
+      }
     }
     return perm;
   } catch {
