@@ -241,6 +241,18 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
   };
   const [initialLoading, setInitialLoading] = useState(true);
   const [loadingProfile, setLoadingProfile] = useState(() => !securityApi.getStoredUser());
+
+  useEffect(() => {
+    if (!initialLoading) return;
+    const t = setTimeout(() => setInitialLoading(false), 3000);
+    return () => clearTimeout(t);
+  }, [initialLoading]);
+
+  useEffect(() => {
+    if (!loadingProfile) return;
+    const t = setTimeout(() => setLoadingProfile(false), 3000);
+    return () => clearTimeout(t);
+  }, [loadingProfile]);
   const PAGE_SIZE = 10;
   const [currentPage, setCurrentPage] = useState(1);
   const [debouncedSearch, setDebouncedSearch] = useState('');

@@ -39,6 +39,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ navigation }) =>
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    if (!loading) return;
+    const t = setTimeout(() => setLoading(false), 3000);
+    return () => clearTimeout(t);
+  }, [loading]);
+
+  useEffect(() => {
     let cancelled = false;
     (async () => {
       try {

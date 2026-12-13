@@ -232,6 +232,18 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
   const [initialLoading, setInitialLoading] = useState(false);
   const [loadingProfile, setLoadingProfile] = useState(() => !securityApi.getStoredUser());
 
+  useEffect(() => {
+    if (!initialLoading) return;
+    const t = setTimeout(() => setInitialLoading(false), 3000);
+    return () => clearTimeout(t);
+  }, [initialLoading]);
+
+  useEffect(() => {
+    if (!loadingProfile) return;
+    const t = setTimeout(() => setLoadingProfile(false), 3000);
+    return () => clearTimeout(t);
+  }, [loadingProfile]);
+
   const GUARD_PAGE_SIZE = 10;
   const [visitorPage, setVisitorPage] = useState(1);
   const [debouncedSearch, setDebouncedSearch] = useState('');
