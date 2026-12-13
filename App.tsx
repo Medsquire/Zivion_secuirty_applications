@@ -1,11 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, View } from 'react-native';
+import { View } from 'react-native';
 import { NavigationContainer } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
+import { LinearGradient } from 'expo-linear-gradient';
 import { LoginScreen } from './src/screens/LoginScreen';
 import { AdminDashboard } from './src/screens/AdminDashboard';
 import { SupervisorDashboard } from './src/screens/SupervisorDashboard';
 import { GuardDashboard } from './src/screens/GuardDashboard';
+import { ShimmerBox, ShimmerKpiGrid, ShimmerTableOrCards } from './src/components/ShimmerSkeleton';
+import { gradients } from './src/theme/colors';
 import securityApi from './src/services/securityApi';
 
 export type SecurityRouteName = 'Login' | 'GuardDashboard' | 'SupervisorDashboard' | 'AdminDashboard';
@@ -86,9 +89,13 @@ export default function App() {
 
   if (booting) {
     return (
-      <View style={{ flex: 1, backgroundColor: '#0A192F', alignItems: 'center', justifyContent: 'center' }}>
-        <ActivityIndicator size="large" color="#3B82F6" />
-      </View>
+      <LinearGradient colors={gradients.lightBackground} style={{ flex: 1, padding: 20, justifyContent: 'center' }}>
+        <View style={{ maxWidth: 1100, width: '100%', alignSelf: 'center', gap: 16 }}>
+          <ShimmerBox height={58} borderRadius={24} />
+          <ShimmerKpiGrid isDesktop={true} count={4} />
+          <ShimmerTableOrCards isDesktop={true} rows={3} />
+        </View>
+      </LinearGradient>
     );
   }
 

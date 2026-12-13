@@ -16,6 +16,8 @@ const ROUTE_KEY        = 'bee_security_active_route';
 const GUARD_SCREEN_KEY      = 'bee_security_guard_screen';
 const GUARD_QUEUE_KEY       = 'bee_security_guard_queue';
 const SUPERVISOR_PAGE_KEY   = 'bee_security_supervisor_page';
+const LOGIN_AT_KEY          = 'bee_security_login_at';
+const DUTY_STATE_KEY        = 'bee_security_duty_state';
 
 // ─── Storage helpers (AsyncStorage not available in web → localStorage) ──────
 function storeGet(key: string): string {
@@ -42,6 +44,50 @@ export function clearSession() {
   storeRemove(GUARD_SCREEN_KEY);
   storeRemove(GUARD_QUEUE_KEY);
   storeRemove(SUPERVISOR_PAGE_KEY);
+  storeRemove(LOGIN_AT_KEY);
+  storeRemove(DUTY_STATE_KEY);
+}
+export interface SecurityDutyState {
+  isOnDuty: boolean;
+  startTime: string;
+  endTime: string | null;
+}
+export function getDutyState(): SecurityDutyState {
+  try {
+    const raw = storeGet(DUTY_STATE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<SecurityDutyState>;
+      if (typeof parsed.isOnDuty === 'boolean' && typeof parsed.startTime === 'string') {
+        return {
+          isOnDuty: parsed.isOnDuty,
+          startTime: parsed.startTime,
+          endTime: parsed.endTime || null,
+        };
+      }
+    }
+  } catch { /* ignore */ }
+  const fallback: SecurityDutyState = {
+    isOnDuty: true,
+    startTime: getLoginTimestamp(),
+    endTime: null,
+  };
+  storeSet(DUTY_STATE_KEY, JSON.stringify(fallback));
+  return fallback;
+}
+export function setDutyState(next: SecurityDutyState) {
+  storeSet(DUTY_STATE_KEY, JSON.stringify(next));
+}
+export function getLoginTimestamp(): string {
+  const existing = storeGet(LOGIN_AT_KEY);
+  if (existing) return existing;
+  const user = getStoredUser();
+  const fromUser = typeof user?.lastLoginAt === 'string' && user.lastLoginAt ? user.lastLoginAt : '';
+  const resolved = fromUser || new Date().toISOString();
+  storeSet(LOGIN_AT_KEY, resolved);
+  return resolved;
+}
+export function setLoginTimestamp(iso?: string) {
+  storeSet(LOGIN_AT_KEY, iso || new Date().toISOString());
 }
 export function getSavedRoute(): string { return storeGet(ROUTE_KEY); }
 export function setSavedRoute(route: string) {
@@ -204,6 +250,10 @@ export const securityApi = {
   setSavedRoute,
   getGuardUiState,
   setGuardUiState,
+  getLoginTimestamp,
+  setLoginTimestamp,
+  getDutyState,
+  setDutyState,
 
   // ── Auth (SQL Web API /api/Auth/*) ───────────────────────────────────────
   async login(email: string, password: string) {
@@ -218,6 +268,7 @@ export const securityApi = {
     if (!accessToken) throw new Error('No access token returned from login.');
     setTokens(accessToken, data.refreshToken as string | undefined);
     if (data.user) setStoredUser(data.user as Record<string, unknown>);
+    setLoginTimestamp(new Date().toISOString());
     return data;
   },
 
@@ -233,12 +284,58 @@ export const securityApi = {
     if (!accessToken) throw new Error('No access token returned from OTP login.');
     setTokens(accessToken, data.refreshToken as string | undefined);
     if (data.user) setStoredUser(data.user as Record<string, unknown>);
+    setLoginTimestamp(new Date().toISOString());
     return data;
   },
 
   async getMe() {
     const payload = await webFetch('/api/Auth/me');
     return payload?.data ?? payload;
+  },
+
+  async updateProfile(body: { name: string; email?: string; phone?: string; title?: string }) {
+    const cleanName = body.name.trim();
+    const cleanEmail = (body.email ?? '').trim();
+    const cleanPhone = (body.phone ?? '').trim();
+    const cleanTitle = (body.title ?? '').trim();
+    const existing = getStoredUser() ?? {};
+
+    try {
+      const payload = await webFetch('/api/Auth/profile', {
+        method: 'PUT',
+        body: {
+          name: cleanName,
+          email: cleanEmail || String(existing.email || ''),
+          phone: cleanPhone,
+          title: cleanTitle
+        }
+      });
+      const updated = (payload?.data ?? payload ?? {}) as Record<string, unknown>;
+      const merged = {
+        ...existing,
+        ...updated,
+        name: String(updated.name || cleanName),
+        email: cleanEmail || String(updated.email || existing.email || ''),
+        phone: cleanPhone || String(updated.phone || existing.phone || ''),
+        title: cleanTitle || String(updated.title || existing.title || '')
+      };
+      setStoredUser(merged);
+      return { user: merged, persistedToSql: true };
+    } catch (err: unknown) {
+      const status = (err as { status?: number })?.status;
+      if (status === 404) {
+        const merged = {
+          ...existing,
+          name: cleanName,
+          email: cleanEmail || String(existing.email || ''),
+          phone: cleanPhone || String(existing.phone || ''),
+          title: cleanTitle || String(existing.title || '')
+        };
+        setStoredUser(merged);
+        return { user: merged, persistedToSql: false };
+      }
+      throw err;
+    }
   },
 
   async logout() {
@@ -324,6 +421,54 @@ export const securityApi = {
     return Array.isArray(data) ? data : ((data.items ?? []) as unknown[]);
   },
 
+  async getAccessRequestsPaged(params: Record<string, string> = {}) {
+    const q = new URLSearchParams(params).toString();
+    const payload = await restFetch(`/api/v1/security/access-requests${q ? `?${q}` : ''}`);
+    const data = (payload?.data ?? payload ?? {}) as Record<string, unknown>;
+    const items = Array.isArray(data) ? data : ((data.items ?? []) as unknown[]);
+    const pagination = (data.pagination ?? {
+      total: items.length,
+      page: Number(params.page || 1),
+      limit: Number(params.limit || 10),
+      totalPages: 1,
+      hasNext: false,
+      hasPrev: false
+    }) as { total: number; page: number; limit: number; totalPages: number; hasNext: boolean; hasPrev: boolean };
+    return { items, pagination };
+  },
+
+  async getSecurityCounts(propertyId?: string, outDate?: string, tzOffsetMinutes?: string) {
+    const params = new URLSearchParams();
+    if (propertyId) params.set('propertyId', propertyId);
+    if (outDate) params.set('outDate', outDate);
+    if (tzOffsetMinutes) params.set('tzOffsetMinutes', tzOffsetMinutes);
+    const q = params.toString();
+    const payload = await restFetch(`/api/v1/security/counts${q ? `?${q}` : ''}`);
+    return (payload?.data ?? payload ?? {}) as Record<string, number>;
+  },
+
+  async getUnifiedSecurityPasses(params: Record<string, string> = {}) {
+    const cleanParams: Record<string, string> = {};
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && String(v).trim() !== '') {
+        cleanParams[k] = String(v);
+      }
+    });
+    const q = new URLSearchParams(cleanParams).toString();
+    const payload = await restFetch(`/api/v1/security/passes${q ? `?${q}` : ''}`);
+    const data = (payload?.data ?? payload ?? {}) as Record<string, unknown>;
+    const items = Array.isArray(data) ? data : ((data.items ?? []) as unknown[]);
+    const pagination = (data.pagination ?? {
+      total: items.length,
+      page: Number(cleanParams.page || 1),
+      limit: Number(cleanParams.limit || 10),
+      totalPages: 1,
+      hasNext: false,
+      hasPrev: false
+    }) as { total: number; page: number; limit: number; totalPages: number; hasNext: boolean; hasPrev: boolean };
+    return { items, pagination };
+  },
+
   async getAccessRequestById(id: string) {
     const payload = await restFetch(`/api/v1/security/access-requests/${encodeURIComponent(id)}`);
     return payload?.data ?? payload;
@@ -347,6 +492,12 @@ export const securityApi = {
     const payload = await webFetch(`/api/Security/deployments${q ? `?${q}` : ''}`);
     const data = (payload?.data ?? payload ?? {}) as Record<string, unknown>;
     return Array.isArray(data) ? data : ((data.items ?? []) as unknown[]);
+  },
+
+  async getSqlSecurityCounts(propertyId?: string) {
+    const q = propertyId ? `?propertyId=${encodeURIComponent(propertyId)}` : '';
+    const payload = await webFetch(`/api/Security/counts${q}`);
+    return (payload?.data ?? payload ?? {}) as Record<string, number>;
   },
 
   async getSecurityDeploymentById(id: string) {

@@ -91,20 +91,20 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ navigation }) => {
         <Text style={styles.brandSquareLetter}>B</Text>
       </View>
       <View style={styles.brandTextCol}>
-        <Text style={styles.brandTitle}>BEE SECURITY PORTAL</Text>
-        <Text style={styles.brandSubtitle}>BEE PROPERTY MANAGEMENT</Text>
+        <Text style={styles.brandTitle}>BEE PROPERTY</Text>
+        <Text style={styles.brandSubtitle}>BEE SECURITY</Text>
       </View>
     </View>
   );
 
   const signInCard = (
     <View style={[styles.formCard, isWide && styles.formCardWide]}>
-      <Text style={styles.formTitle}>OTP Sign in</Text>
+      <Text style={styles.formTitle}>Sign in</Text>
 
       <View style={styles.inputsSection}>
         {/* Registered Mobile Number */}
         <View style={styles.fieldGroup}>
-          <Text style={styles.fieldLabel}>Registered Mobile Number</Text>
+          <Text style={styles.fieldLabel}>Mobile Number</Text>
           <View
             style={[
               styles.inputContainer,
@@ -132,7 +132,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ navigation }) => {
 
         {/* 6-Digit OTP */}
         <View style={styles.fieldGroup}>
-          <Text style={styles.fieldLabel}>6-Digit OTP (Default: 123456)</Text>
+          <Text style={styles.fieldLabel}>Enter a OTP</Text>
           <View
             style={[
               styles.inputContainer,
@@ -214,9 +214,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ navigation }) => {
                       <Text style={styles.wideHeroHeadline}>
                         Smart Gate Security & Visitor Control
                       </Text>
-                      <Text style={styles.wideHeroCopy}>
-                        Verify pre-approved passes, log visitor entries, and coordinate live with residents across every community gate.
-                      </Text>
+                      
                     </View>
                     <View style={styles.wideCardCol}>{signInCard}</View>
                   </View>

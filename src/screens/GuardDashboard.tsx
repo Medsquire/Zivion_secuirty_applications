@@ -16,8 +16,23 @@ import {
   useWindowDimensions
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
-import { gradients } from '../theme/colors';
-import securityApi from '../services/securityApi';
+import { gradients, residentGlassWeb } from '../theme/colors';
+import {
+  initSecurityAudioUnlock,
+  playSecurityGateRing,
+  getSecurityPushPermission,
+  requestSecurityPushPermission,
+  sendSecurityPushNotification,
+} from '../utils/securityNotifications';
+import { SecuritySidebar, SecuritySidebarNavItem } from '../components/SecuritySidebar';
+import { SecurityProfileView } from '../components/SecurityProfileView';
+import { PaginationBar } from '../components/PaginationBar';
+import {
+  ShimmerBox,
+  ShimmerTableOrCards,
+  ShimmerProfileCards,
+} from '../components/ShimmerSkeleton';
+import securityApi, { SecurityDutyState } from '../services/securityApi';
 import { 
   Shield, 
   KeyRound, 
@@ -44,7 +59,8 @@ import {
   Users, 
   ScanLine,
   Bell,
-  Phone
+  Phone,
+  LayoutDashboard
 } from 'lucide-react-native';
 
 interface FlatOccupantInfo {
@@ -87,7 +103,7 @@ interface PropertySummary {
   totalFlats?: number;
 }
 
-type ScreenTab = 'otp' | 'visitors';
+type ScreenTab = 'otp' | 'visitors' | 'profile';
 type EntryType = 'visitor' | 'delivery';
 type QueueFilter = 'pending' | 'in' | 'out';
 
@@ -143,6 +159,8 @@ const INITIAL_RECORDS: VisitorEntry[] = [];
 
 export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) => {
   const { width: winWidth, height: winHeight } = useWindowDimensions();
+  const isDesktop = winWidth >= 768;
+  const sidebarWidth = winWidth >= 1024 ? 264 : 238;
   const clampPx = (val: number, min: number, max: number) =>
     Math.max(min, Math.min(max, Math.round(val * 10) / 10));
 
@@ -157,7 +175,7 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
   const tabBarHeight = clampPx(winHeight * 0.072, 48, 62);
   const tabBarBottom = clampPx(winHeight * 0.014, 8, 14);
   const tabBarSide = clampPx(refW * 0.038, 10, 16);
-  const bottomReserved = tabBarHeight + tabBarBottom + clampPx(winHeight * 0.012, 6, 12);
+  const bottomReserved = isDesktop ? 16 : tabBarHeight + tabBarBottom + clampPx(winHeight * 0.012, 6, 12);
   const bottomTabFont = clampPx(refW * 0.031, 10.5, 13);
   const bottomTabIcon = clampPx(refW * 0.048, 17, 20);
 
@@ -188,33 +206,94 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
   const dialSpecialFont = clampPx(refW * 0.031, 10.5, 13);
   const dialDeleteFont = clampPx(Math.min(refW * 0.05, dialKeyHeight * 0.42), 15, 21);
 
-  // Navigation: 1st Screen = OTP, Next Screen = Visitors & Vehicles
+  // Navigation: 1st Screen = OTP, Next Screen = Visitors & Vehicles, 3rd = Profile
+  const [storedAuthUser, setStoredAuthUser] = useState<Record<string, unknown> | null>(() => securityApi.getStoredUser());
+  const storedRole = String(storedAuthUser?.role || '').toUpperCase();
+  const isSupervisorUser =
+    storedRole === 'SECURITY_SUPERVISOR' ||
+    storedRole === 'SUPERVISOR' ||
+    storedRole === 'AGENCY_ADMIN' ||
+    storedRole === 'AGENCY_SUPERVISOR';
   const initialUi = securityApi.getGuardUiState();
   const [currentScreen, setCurrentScreen] = useState<ScreenTab>(
-    initialUi.screen === 'visitors' ? 'visitors' : 'otp'
+    initialUi.screen === 'visitors' || initialUi.screen === 'profile' ? initialUi.screen : 'otp'
   );
 
   // Guard Shift / Duty Login & Live Duration State
-  const [isOnDuty, setIsOnDuty] = useState(true);
-  const [shiftStartTime, setShiftStartTime] = useState<Date>(() => {
-    const d = new Date();
-    d.setHours(d.getHours() - 2);
-    d.setMinutes(d.getMinutes() - 45);
-    return d;
+  const [dutyState, setDutyState] = useState<SecurityDutyState>(() => securityApi.getDutyState());
+  const isOnDuty = dutyState.isOnDuty;
+  const [shiftDurationSeconds, setShiftDurationSeconds] = useState(() => {
+    const startMs = new Date(dutyState.startTime).getTime();
+    if (Number.isNaN(startMs)) return 0;
+    const endMs = dutyState.isOnDuty ? Date.now() : (dutyState.endTime ? new Date(dutyState.endTime).getTime() : startMs);
+    return Math.max(0, Math.floor((endMs - startMs) / 1000));
   });
-  const [shiftDurationSeconds, setShiftDurationSeconds] = useState(2 * 3600 + 45 * 60);
   const [logoutModalOpen, setLogoutModalOpen] = useState(false);
+  const [initialLoading, setInitialLoading] = useState(false);
+  const [loadingProfile, setLoadingProfile] = useState(() => !securityApi.getStoredUser());
+
+  const GUARD_PAGE_SIZE = 10;
+  const [visitorPage, setVisitorPage] = useState(1);
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [visitorPagination, setVisitorPagination] = useState({ total: 0, totalPages: 1 });
+  const [guardCounts, setGuardCounts] = useState({ pending: 0, in: 0, out: 0, total: 0 });
+  const visitorFetchSeqRef = useRef(0);
+  const visitorPollInFlightRef = useRef(false);
+  const seenApprovedIdsRef = useRef<Set<string> | null>(null);
+  const [pushPerm, setPushPerm] = useState(() => getSecurityPushPermission());
+  const [residentPassAlert, setResidentPassAlert] = useState<VisitorEntry | null>(null);
+
+  useEffect(() => {
+    initSecurityAudioUnlock();
+  }, []);
+
+  const handleTogglePushAlerts = async () => {
+    const res = await requestSecurityPushPermission();
+    setPushPerm(res);
+    if (res === 'granted') {
+      Alert.alert('Push & Ring Enabled', 'Gate notifications and ring alerts are active.');
+    } else if (res === 'denied') {
+      Alert.alert('Notifications Blocked', 'Please allow notifications in your browser site settings to receive push alerts.');
+    } else {
+      playSecurityGateRing('approved');
+    }
+  };
+
+  useEffect(() => {
+    const cachedUser = securityApi.getStoredUser();
+    if (cachedUser) {
+      setLoadingProfile(false);
+      return;
+    }
+    securityApi.getMe().then((me) => {
+      if (me && typeof me === 'object') {
+        const merged = { ...(securityApi.getStoredUser() ?? {}), ...(me as Record<string, unknown>) };
+        securityApi.setStoredUser(merged);
+        setStoredAuthUser(merged);
+      }
+    }).catch(() => { /* keep cached session user */ }).finally(() => {
+      setLoadingProfile(false);
+    });
+  }, []);
 
   // Live duration ticker
   useEffect(() => {
-    if (!isOnDuty) return;
-    const timer = setInterval(() => {
-      const now = new Date();
-      const diff = Math.max(0, Math.floor((now.getTime() - shiftStartTime.getTime()) / 1000));
-      setShiftDurationSeconds(diff);
-    }, 1000);
+    const compute = () => {
+      const startMs = new Date(dutyState.startTime).getTime();
+      if (Number.isNaN(startMs)) {
+        setShiftDurationSeconds(0);
+        return;
+      }
+      const endMs = dutyState.isOnDuty
+        ? Date.now()
+        : (dutyState.endTime ? new Date(dutyState.endTime).getTime() : startMs);
+      setShiftDurationSeconds(Math.max(0, Math.floor((endMs - startMs) / 1000)));
+    };
+    compute();
+    if (!dutyState.isOnDuty) return;
+    const timer = setInterval(compute, 1000);
     return () => clearInterval(timer);
-  }, [isOnDuty, shiftStartTime]);
+  }, [dutyState]);
 
   const formatDuration = (totalSeconds: number) => {
     const hours = Math.floor(totalSeconds / 3600);
@@ -223,17 +302,8 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
     return `${hours.toString().padStart(2, '0')}h ${minutes.toString().padStart(2, '0')}m ${seconds.toString().padStart(2, '0')}s`;
   };
 
-  const handleStartDuty = () => {
-    const now = new Date();
-    setShiftStartTime(now);
-    setShiftDurationSeconds(0);
-    setIsOnDuty(true);
-    Alert.alert('Shift Logged In', 'Guard is now ON DUTY. Live shift duration timer is running.');
-  };
-
   const handleConfirmLogout = async () => {
     setLogoutModalOpen(false);
-    setIsOnDuty(false);
     await securityApi.logout();
     if (navigation?.reset) {
       navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
@@ -554,58 +624,173 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
     });
   };
 
-  useEffect(() => {
-    let cancelled = false;
-    let cachedProps: PropertySummary[] = [];
+  const getLocalTodayYmd = () => {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
 
-    const syncAccessRequests = async () => {
+  const loadGuardCounts = async () => {
+    try {
+      const c = await securityApi.getSecurityCounts(
+        undefined,
+        getLocalTodayYmd(),
+        String(new Date().getTimezoneOffset())
+      );
+      setGuardCounts({
+        pending: Number(c.guardPending || 0),
+        in: Number(c.guardIn || 0),
+        out: Number(c.guardOut || 0),
+        total: Number(c.guardTotal || 0),
+      });
+    } catch {
+      // ignore count fetch error
+    }
+  };
+
+  const detectResidentApprovals = (mappedItems: VisitorEntry[]) => {
+    const approvedPending = mappedItems.filter((it) => it.status === 'pending' && it.residentApproved);
+    if (seenApprovedIdsRef.current === null) {
+      seenApprovedIdsRef.current = new Set(approvedPending.map((it) => it.id));
+      return;
+    }
+    let newlyApproved: VisitorEntry | null = null;
+    for (const item of approvedPending) {
+      if (!seenApprovedIdsRef.current.has(item.id)) {
+        seenApprovedIdsRef.current.add(item.id);
+        newlyApproved = item;
+      }
+    }
+    if (newlyApproved) {
+      playSecurityGateRing('approved');
+      setResidentPassAlert(newlyApproved);
+      sendSecurityPushNotification({
+        title: `Gate Pass Allowed — ${newlyApproved.name}`,
+        body: `Resident approved entry for Flat ${newlyApproved.flat || ''}. Tap to Allow In.`,
+        tag: `guard-approved-${newlyApproved.id}`,
+        onClick: () => setCurrentScreen('visitors'),
+      });
+    }
+    setResidentPassAlert((prev) => {
+      if (!prev) return null;
+      const stillPending = mappedItems.find((it) => it.id === prev.id);
+      if (stillPending && stillPending.status !== 'pending') return null;
+      return prev;
+    });
+  };
+
+  const loadGuardVisitorsPage = async (showShimmer = false, refreshCounts = false) => {
+    const reqSeq = ++visitorFetchSeqRef.current;
+    visitorPollInFlightRef.current = true;
+    if (showShimmer) setInitialLoading(true);
+    try {
+      const tasks: Promise<any>[] = [
+        securityApi.getAccessRequestsPaged({
+          page: String(visitorPage),
+          limit: String(GUARD_PAGE_SIZE),
+          queue: activeQueue,
+          search: debouncedSearch,
+          ...(activeQueue === 'out'
+            ? {
+                date: getLocalTodayYmd(),
+                tzOffsetMinutes: String(new Date().getTimezoneOffset()),
+              }
+            : {}),
+        })
+      ];
+      if (refreshCounts) {
+        tasks.push(loadGuardCounts());
+      }
+      const [res] = await Promise.all(tasks);
+      if (reqSeq !== visitorFetchSeqRef.current) return;
+      const items = Array.isArray(res?.items) ? res.items : [];
+      const mapped = mapAccessRequests(items, propertiesList);
+      detectResidentApprovals(mapped);
+      setEntries(mapped);
+      setVisitorPagination({
+        total: Number(res?.pagination?.total || items.length),
+        totalPages: Math.max(1, Number(res?.pagination?.totalPages || 1)),
+      });
+    } catch {
+      // ignore fetch errors
+    } finally {
+      if (reqSeq === visitorFetchSeqRef.current) {
+        setInitialLoading(false);
+      }
+      visitorPollInFlightRef.current = false;
+    }
+  };
+
+  const handleSelectQueue = (nextQueue: QueueFilter) => {
+    if (nextQueue === activeQueue) {
+      setVisitorPage(1);
+      loadGuardVisitorsPage(true, true);
+      return;
+    }
+    setEntries([]);
+    setVisitorPagination({ total: 0, totalPages: 1 });
+    setInitialLoading(true);
+    setVisitorPage(1);
+    setActiveQueue(nextQueue);
+  };
+
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (trimmed === debouncedSearch) return;
+    const t = setTimeout(() => {
+      setVisitorPage(1);
+      setDebouncedSearch(trimmed);
+    }, 250);
+    return () => clearTimeout(t);
+  }, [searchQuery, debouncedSearch]);
+
+  useEffect(() => {
+    if (currentScreen !== 'visitors') return;
+    loadGuardVisitorsPage(true, true);
+  }, [currentScreen, visitorPage, activeQueue, debouncedSearch]);
+
+  useEffect(() => {
+    if (currentScreen !== 'visitors') return;
+    const pollInterval = setInterval(() => {
+      if (visitorPollInFlightRef.current) return;
+      loadGuardVisitorsPage(false, true);
+    }, 10000);
+    return () => clearInterval(pollInterval);
+  }, [currentScreen, visitorPage, activeQueue, debouncedSearch]);
+
+  // Background check on OTP/Profile screens so Resident gate approvals still ring & push-notify Guard
+  useEffect(() => {
+    if (currentScreen === 'visitors') return;
+    let cancelled = false;
+    const checkPendingApprovals = async () => {
+      if (visitorPollInFlightRef.current || cancelled) return;
+      visitorPollInFlightRef.current = true;
       try {
-        const accessReqs = await securityApi.getAccessRequests().catch(() => null);
-        if (cancelled || !Array.isArray(accessReqs)) return;
-        setEntries(mapAccessRequests(accessReqs, cachedProps));
+        const res = await securityApi.getAccessRequestsPaged({
+          page: '1',
+          limit: '10',
+          queue: 'pending',
+          search: '',
+        });
+        if (cancelled) return;
+        const items = Array.isArray(res?.items) ? res.items : [];
+        detectResidentApprovals(mapAccessRequests(items, propertiesList));
+        loadGuardCounts();
       } catch {
-        // ignore background poll errors
+        // ignore background check error
+      } finally {
+        visitorPollInFlightRef.current = false;
       }
     };
-
-    (async () => {
-      try {
-        const [propsList, accessReqs] = await Promise.all([
-          securityApi.getProperties().catch(() => []),
-          securityApi.getAccessRequests().catch(() => [])
-        ]);
-        if (cancelled) return;
-
-        const cleanProps: PropertySummary[] = Array.isArray(propsList)
-          ? (propsList as any[]).map((p) => ({
-              id: String(p.id),
-              name: p.name || `Apartment ${p.id}`,
-              city: p.city || '',
-              totalBlocks: p.totalBlocks,
-              totalFlats: p.totalFlats
-            }))
-          : [];
-
-        cachedProps = cleanProps;
-        setPropertiesList(cleanProps);
-        if (cleanProps.length > 0 && !APARTMENT_NAME) {
-          setApartmentName(cleanProps[0].name);
-        }
-
-        if (Array.isArray(accessReqs)) {
-          setEntries(mapAccessRequests(accessReqs, cleanProps));
-        }
-      } catch {
-        // ignore network errors
-      }
-    })();
-
-    const pollInterval = setInterval(syncAccessRequests, 3000);
+    checkPendingApprovals();
+    const timer = setInterval(checkPendingApprovals, 10000);
     return () => {
       cancelled = true;
-      clearInterval(pollInterval);
+      clearInterval(timer);
     };
-  }, []);
+  }, [currentScreen, propertiesList]);
 
   // ---------------------------------------------------------------------------
   // FIRST SCREEN: OTP STATE & ACTIONS
@@ -836,8 +1021,7 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
   const [serviceOption, setServiceOption] = useState<'RWA' | 'Admin'>('RWA');
   const [vehLocation, setVehLocation] = useState('');
 
-  // Supervisor Shift Drawer & SOS
-  const [supervisorModalOpen, setSupervisorModalOpen] = useState(false);
+  // Modals (SOS Alert & Logout Confirmation)
   const [sosModalOpen, setSosModalOpen] = useState(false);
 
   // Visitor Card Detail Popup (Resident Phone, Call Owner, Ring Residence)
@@ -855,7 +1039,6 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
       scanModalOpen ||
       visitorModalOpen ||
       vehicleModalOpen ||
-      supervisorModalOpen ||
       sosModalOpen ||
       logoutModalOpen ||
       Boolean(verificationPopup?.visible);
@@ -913,7 +1096,6 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
     scanModalOpen,
     visitorModalOpen,
     vehicleModalOpen,
-    supervisorModalOpen,
     sosModalOpen,
     logoutModalOpen,
     verificationPopup?.visible,
@@ -937,6 +1119,27 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
     setFloorFlatPopupOpen(false);
     setFlatSearchQuery('');
     setVisitorModalOpen(true);
+
+    if (propertiesList.length === 0) {
+      securityApi
+        .getProperties()
+        .then((propsRaw) => {
+          if (Array.isArray(propsRaw)) {
+            const cleanProps: PropertySummary[] = (propsRaw as any[]).map((p) => ({
+              id: String(p.id),
+              name: p.name || `Apartment ${p.id}`,
+              city: p.city || '',
+              totalBlocks: p.totalBlocks,
+              totalFlats: p.totalFlats,
+            }));
+            setPropertiesList(cleanProps);
+            if (cleanProps.length > 0 && !APARTMENT_NAME) {
+              setApartmentName(cleanProps[0].name);
+            }
+          }
+        })
+        .catch(() => { /* ignore */ });
+    }
   };
 
   const handleSnapPhoto = () => {
@@ -957,7 +1160,7 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
             const img = new window.Image();
             img.onload = () => {
               try {
-                const maxDim = 720;
+                const maxDim = 320;
                 const scale = Math.min(1, maxDim / Math.max(img.width || maxDim, img.height || maxDim));
                 const w = Math.max(1, Math.round(img.width * scale));
                 const h = Math.max(1, Math.round(img.height * scale));
@@ -967,7 +1170,7 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
                 const ctx = canvas.getContext('2d');
                 if (ctx) {
                   ctx.drawImage(img, 0, 0, w, h);
-                  const compressed = canvas.toDataURL('image/jpeg', 0.75);
+                  const compressed = canvas.toDataURL('image/jpeg', 0.65);
                   setCapturedPhoto(compressed || dataUrl);
                   return;
                 }
@@ -1065,9 +1268,10 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
         ringCount: 0,
       };
 
-      setEntries(prev => [newReq, ...prev]);
       setVisitorModalOpen(false);
       setActiveQueue('pending');
+      setVisitorPage(1);
+      await loadGuardVisitorsPage(false, true);
     } catch (err: any) {
       Alert.alert('Request Failed', err?.message || 'Unable to send gate permission request to server.');
     }
@@ -1076,10 +1280,9 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
   const handleAllowIn = async (id: string) => {
     try {
       await securityApi.checkInVisitor(id, { gateId: 'Main Gate' });
-      const now = new Date();
-      const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-      setEntries(prev => prev.map(item => item.id === id ? { ...item, status: 'in', entryTime: timeStr, residentApproved: true } : item));
       setActiveQueue('in');
+      setVisitorPage(1);
+      await loadGuardVisitorsPage(false, true);
     } catch (err: any) {
       Alert.alert('Entry Denied', err?.message || 'Could not record check-in in database.');
     }
@@ -1088,9 +1291,7 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
   const handleMarkOut = async (id: string) => {
     try {
       await securityApi.checkOutVisitor(id, { gateId: 'Main Gate' });
-      const now = new Date();
-      const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-      setEntries(prev => prev.map(item => item.id === id ? { ...item, status: 'out', exitTime: timeStr } : item));
+      await loadGuardVisitorsPage(false, true);
     } catch (err: any) {
       Alert.alert('Exit Failed', err?.message || 'Could not record check-out in database.');
     }
@@ -1099,6 +1300,14 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
   const handleOpenCardPopup = async (entry: VisitorEntry) => {
     setSelectedCardEntry(entry);
     setRingFeedbackText('');
+    if (!entry.photoUrl) {
+      securityApi.getAccessRequestById(entry.id).then((detail: any) => {
+        const fetchedPhoto = detail?.visitor?.photoUrl || detail?.photoUrl;
+        if (fetchedPhoto) {
+          setSelectedCardEntry((prev) => (prev && prev.id === entry.id ? { ...prev, photoUrl: fetchedPhoto } : prev));
+        }
+      }).catch(() => {});
+    }
     const cached = entry.residentPhone || FLATS_MAP[entry.flat]?.phone || '';
     setCardResolvedPhone(cached);
     if (cached) return;
@@ -1280,21 +1489,11 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
     setActiveQueue('in');
   };
 
-  const pendingCount = entries.filter(e => e.status === 'pending').length;
-  const inCount = entries.filter(e => e.status === 'in').length;
-  const outCount = entries.filter(e => e.status === 'out').length;
+  const pendingCount = guardCounts.pending;
+  const inCount = guardCounts.in;
+  const outCount = guardCounts.out;
 
-  const filteredList = entries.filter(item => {
-    if (item.status !== activeQueue) return false;
-    if (!searchQuery.trim()) return true;
-    const q = searchQuery.toLowerCase();
-    return (
-      item.name.toLowerCase().includes(q) ||
-      item.flat.toLowerCase().includes(q) ||
-      (item.vehicleNo && item.vehicleNo.toLowerCase().includes(q)) ||
-      (item.company && item.company.toLowerCase().includes(q))
-    );
-  });
+  const filteredList = entries.filter((item) => item.status === activeQueue);
 
   const currentBlockObj = propertyHierarchy.find(b => b.name === selectedBlock) || null;
   const currentFloors = currentBlockObj?.floors || [];
@@ -1356,59 +1555,138 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
       {/* Ambient Glassmorphism Glow Spheres */}
       <View style={styles.ambientGlowTop} pointerEvents="none" />
       <View style={styles.ambientGlowBottom} pointerEvents="none" />
+      <View style={styles.ambientGlowCenter} pointerEvents="none" />
       <SafeAreaView style={styles.safeArea}>
         <StatusBar barStyle="dark-content" backgroundColor="#F0F6FF" />
 
+      {/* Resident-style Floating Glass Sidebar on Laptop / Desktop */}
+      {isDesktop && (
+        <SecuritySidebar
+          width={sidebarWidth}
+          items={[
+            {
+              key: 'otp',
+              label: 'OTP / QR Verify',
+              icon: KeyRound,
+              active: currentScreen === 'otp',
+              onPress: () => setCurrentScreen('otp'),
+            },
+            {
+              key: 'visitors',
+              label: 'Visitors & Vehicles',
+              icon: Users,
+              active: currentScreen === 'visitors',
+              badge: guardCounts.total,
+              onPress: () => setCurrentScreen('visitors'),
+            },
+            {
+              key: 'profile',
+              label: 'My Profile',
+              icon: User,
+              active: currentScreen === 'profile',
+              onPress: () => setCurrentScreen('profile'),
+            },
+            {
+              key: 'sos',
+              label: 'Emergency SOS',
+              icon: TriangleAlert,
+              active: sosModalOpen,
+              onPress: () => setSosModalOpen(true),
+            },
+            ...(isSupervisorUser && navigation?.navigate
+              ? [
+                  {
+                    key: 'supervisor',
+                    label: 'Supervisor Overview',
+                    icon: LayoutDashboard,
+                    active: false,
+                    onPress: () => navigation.navigate('SupervisorDashboard'),
+                  },
+                ]
+              : []),
+          ] as SecuritySidebarNavItem[]}
+          contextTitle={APARTMENT_NAME || 'Bee Property'}
+          contextSubtitle={isOnDuty ? `On Duty • ${formatDuration(shiftDurationSeconds)}` : `Ended • ${formatDuration(shiftDurationSeconds)}`}
+          userName={String(storedAuthUser?.name || storedAuthUser?.fullName || (isSupervisorUser ? 'Security Supervisor' : 'Gate Guard'))}
+          userRoleLabel={isSupervisorUser ? 'SUPERVISOR' : 'GATE GUARD'}
+          onUserPress={() => setCurrentScreen('profile')}
+          onLogout={() => setLogoutModalOpen(true)}
+        />
+      )}
+
+      <View style={[styles.mainShell, isDesktop && { paddingLeft: sidebarWidth + 16 }]}>
       {/* =========================================================================
-          CLASSIC CLEAR HEADER: ONLY BEE PROPERTY & RIGHT SIDE ICONS
+          FLOATING FROSTED GLASS PILL HEADER (MATCHED TO RESIDENT PORTAL)
          ========================================================================= */}
-      <View style={[styles.header, { paddingHorizontal: headerPadH, paddingVertical: headerPadV }]}>
+      <View style={[styles.header, isDesktop && styles.headerDesktop, { paddingHorizontal: headerPadH, paddingVertical: headerPadV }]}>
         <View style={styles.headerLeft}>
-          {currentScreen === 'visitors' && (
-            <TouchableOpacity 
-              style={styles.backButton} 
-              onPress={() => setCurrentScreen('otp')}
-              activeOpacity={0.7}
-            >
-              <ChevronLeft size={22} color="#1E3A8A" strokeWidth={2} />
-            </TouchableOpacity>
-          )}
-          <View style={[styles.logoBadge, { width: headerLogoSize, height: headerLogoSize }]}>
+          <View style={[styles.logoBadge, { width: headerLogoSize, height: headerLogoSize, borderRadius: Math.round(headerLogoSize * 0.34) }]}>
             <Image 
               source={require('../assets/logo.jpg')} 
               style={styles.logoImage} 
               resizeMode="cover" 
             />
           </View>
-          <Text style={[styles.headerTitle, { fontSize: headerTitleSize }]}>Bee Property</Text>
+          <View style={{ minWidth: 0 }}>
+            <Text style={[styles.headerTitle, { fontSize: headerTitleSize }]} numberOfLines={1}>Bee Property</Text>
+            <Text style={styles.headerSubtitle} numberOfLines={1}>SECURITY PORTAL</Text>
+          </View>
         </View>
 
         <View style={styles.headerRight}>
+          {isSupervisorUser && navigation?.navigate && (
+            <TouchableOpacity
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 5,
+                backgroundColor: '#2563EB',
+                paddingHorizontal: 11,
+                height: headerIconBox,
+                borderRadius: Math.round(headerIconBox / 2),
+              }}
+              onPress={() => navigation.navigate('SupervisorDashboard')}
+              activeOpacity={0.85}
+              accessibilityLabel="Back to Supervisor Console"
+            >
+              <LayoutDashboard size={14} color="#FFFFFF" strokeWidth={2.2} />
+              <Text style={{ fontSize: 11, fontWeight: '800', color: '#FFFFFF' }}>
+                Supervisor
+              </Text>
+            </TouchableOpacity>
+          )}
+          <TouchableOpacity
+            style={[
+              styles.classicIconButton,
+              pushPerm === 'granted' && { backgroundColor: 'rgba(16, 185, 129, 0.14)', borderColor: 'rgba(16, 185, 129, 0.45)' },
+              { width: headerIconBox, height: headerIconBox, borderRadius: Math.round(headerIconBox / 2) }
+            ]}
+            onPress={handleTogglePushAlerts}
+            activeOpacity={0.7}
+            accessibilityLabel="Enable Push Notifications & Gate Ring"
+          >
+            <Bell size={18} color={pushPerm === 'granted' ? '#059669' : '#2563EB'} strokeWidth={1.85} />
+          </TouchableOpacity>
           <TouchableOpacity 
-            style={[styles.classicIconButton, { width: headerIconBox, height: headerIconBox }]} 
+            style={[styles.classicIconButton, { width: headerIconBox, height: headerIconBox, borderRadius: Math.round(headerIconBox / 2) }]} 
             onPress={() => setSosModalOpen(true)}
             activeOpacity={0.7}
             accessibilityLabel="Emergency SOS"
           >
-            <TriangleAlert size={19} color="#DC2626" strokeWidth={1.75} />
+            <TriangleAlert size={18} color="#DC2626" strokeWidth={1.75} />
           </TouchableOpacity>
 
           <TouchableOpacity 
-            style={[styles.classicIconButton, { width: headerIconBox, height: headerIconBox }]} 
-            onPress={() => setSupervisorModalOpen(true)}
+            style={[
+              styles.classicIconButton,
+              currentScreen === 'profile' && { backgroundColor: '#2563EB', borderColor: '#2563EB' },
+              { width: headerIconBox, height: headerIconBox, borderRadius: Math.round(headerIconBox / 2) }
+            ]} 
+            onPress={() => setCurrentScreen(currentScreen === 'profile' ? 'otp' : 'profile')}
             activeOpacity={0.7}
-            accessibilityLabel="Supervisor Logs"
+            accessibilityLabel="My Profile"
           >
-            <SlidersHorizontal size={19} color="#1E3A8A" strokeWidth={1.75} />
-          </TouchableOpacity>
-
-          <TouchableOpacity 
-            style={[styles.classicIconButton, styles.logoutHeaderBtn, { width: headerIconBox, height: headerIconBox }]} 
-            onPress={() => setLogoutModalOpen(true)}
-            activeOpacity={0.7}
-            accessibilityLabel="Log Out"
-          >
-            <LogOut size={18} color="#EF4444" strokeWidth={2} />
+            <User size={18} color={currentScreen === 'profile' ? '#FFFFFF' : '#1E3A8A'} strokeWidth={1.85} />
           </TouchableOpacity>
         </View>
       </View>
@@ -1568,7 +1846,10 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
       {currentScreen === 'visitors' && (
         <ScrollView 
           style={styles.mainScrollView} 
-          contentContainerStyle={styles.visitorsScreenContainer}
+          contentContainerStyle={[
+            styles.visitorsScreenContainer,
+            isDesktop && styles.visitorsScreenContainerDesktop
+          ]}
           showsVerticalScrollIndicator={false}
         >
           {/* Top 2 Simple Primary Action Buttons */}
@@ -1576,7 +1857,7 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
             {/* 1. Add Visitor / Delivery */}
             <TouchableOpacity 
               style={styles.primaryVisitorCard} 
-              onPress={() => openVisitorModal('visitor')}
+              onPress={() => openVisitorModal('delivery')}
               activeOpacity={0.85}
             >
               <View style={styles.primaryVisitorIconWrap}>
@@ -1606,7 +1887,7 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
               {/* PENDING Tab */}
               <TouchableOpacity 
                 style={[styles.queueTab, activeQueue === 'pending' && styles.queueTabActive]}
-                onPress={() => setActiveQueue('pending')}
+                onPress={() => handleSelectQueue('pending')}
                 activeOpacity={0.8}
               >
                 <Clock size={15} color={activeQueue === 'pending' ? '#FFFFFF' : '#D97706'} strokeWidth={1.75} />
@@ -1623,7 +1904,7 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
               {/* IN Tab */}
               <TouchableOpacity 
                 style={[styles.queueTab, activeQueue === 'in' && styles.queueTabActive]}
-                onPress={() => setActiveQueue('in')}
+                onPress={() => handleSelectQueue('in')}
                 activeOpacity={0.8}
               >
                 <CircleCheck size={15} color={activeQueue === 'in' ? '#FFFFFF' : '#059669'} strokeWidth={1.75} />
@@ -1640,7 +1921,7 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
               {/* OUT Tab */}
               <TouchableOpacity 
                 style={[styles.queueTab, activeQueue === 'out' && styles.queueTabActive]}
-                onPress={() => setActiveQueue('out')}
+                onPress={() => handleSelectQueue('out')}
                 activeOpacity={0.8}
               >
                 <LogOut size={15} color={activeQueue === 'out' ? '#FFFFFF' : '#64748B'} strokeWidth={1.75} />
@@ -1673,11 +1954,19 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
             </View>
 
             {/* Entries List */}
-            {filteredList.length === 0 ? (
+            {initialLoading ? (
+              <ShimmerTableOrCards isDesktop={false} rows={4} />
+            ) : filteredList.length === 0 ? (
               <View style={styles.emptyState}>
                 <Shield size={36} color="#CBD5E1" strokeWidth={1.5} />
-                <Text style={styles.emptyStateTitle}>No {activeQueue.toUpperCase()} records</Text>
-                <Text style={styles.emptyStateSub}>Entries will appear here automatically</Text>
+                <Text style={styles.emptyStateTitle}>
+                  {activeQueue === 'out' ? 'No exits recorded today' : 'No data available'}
+                </Text>
+                <Text style={styles.emptyStateSub}>
+                  {activeQueue === 'out'
+                    ? 'Today’s checked-out visitors will appear here'
+                    : 'Entries will appear here automatically'}
+                </Text>
               </View>
             ) : (
               filteredList.map((item) => (
@@ -1853,13 +2142,42 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
                 </TouchableOpacity>
               ))
             )}
+            {!initialLoading && (
+              <PaginationBar
+                page={visitorPage}
+                totalPages={visitorPagination.totalPages}
+                totalItems={visitorPagination.total}
+                pageSize={GUARD_PAGE_SIZE}
+                onPageChange={setVisitorPage}
+              />
+            )}
           </View>
         </ScrollView>
       )}
 
       {/* =========================================================================
-          BOTTOM 2-PAGE SWITCHER BAR
+          PROFILE PAGE: EDIT NAME / DETAILS & LIVE LOGIN TIME DURATIONS
          ========================================================================= */}
+      {currentScreen === 'profile' && (
+        loadingProfile ? (
+          <ShimmerProfileCards isDesktop={isDesktop} />
+        ) : (
+        <SecurityProfileView
+          user={storedAuthUser}
+          roleLabel={isSupervisorUser ? 'SECURITY SUPERVISOR' : 'GATE SECURITY GUARD'}
+          isDesktop={isDesktop}
+          dutyState={dutyState}
+          onDutyStateChange={(next) => setDutyState(next)}
+          onProfileSaved={(updated) => setStoredAuthUser(updated)}
+          onLogout={() => setLogoutModalOpen(true)}
+        />
+        )
+      )}
+
+      {/* =========================================================================
+          BOTTOM 2-PAGE SWITCHER BAR (MOBILE VIEW ONLY; DESKTOP USES SIDEBAR)
+         ========================================================================= */}
+      {!isDesktop && (
       <View style={[styles.bottomTabBar, { height: tabBarHeight, bottom: tabBarBottom, left: tabBarSide, right: tabBarSide }]}>
         <TouchableOpacity 
           style={[styles.bottomTabItem, currentScreen === 'otp' && styles.bottomTabItemActive]}
@@ -1882,6 +2200,8 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
             2. Visitors & Vehicles
           </Text>
         </TouchableOpacity>
+      </View>
+      )}
       </View>
 
       {/* =========================================================================
@@ -2248,20 +2568,6 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
             <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.sheetContent}>
               <View style={styles.typeSwitcher}>
                 <TouchableOpacity 
-                  style={[styles.typeSwitchBtn, entryKind === 'visitor' && styles.typeSwitchBtnActive]}
-                  onPress={() => {
-                    setEntryKind('visitor');
-                    setVisitorName('');
-                  }}
-                  activeOpacity={0.8}
-                >
-                  <User size={16} color={entryKind === 'visitor' ? '#FFFFFF' : '#475569'} strokeWidth={1.75} />
-                  <Text style={[styles.typeSwitchText, entryKind === 'visitor' && styles.typeSwitchTextActive]}>
-                    Personal Visitor
-                  </Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity 
                   style={[styles.typeSwitchBtn, entryKind === 'delivery' && styles.typeSwitchBtnActive]}
                   onPress={() => {
                     setEntryKind('delivery');
@@ -2276,6 +2582,20 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
                   <Package size={16} color={entryKind === 'delivery' ? '#FFFFFF' : '#475569'} strokeWidth={1.75} />
                   <Text style={[styles.typeSwitchText, entryKind === 'delivery' && styles.typeSwitchTextActive]}>
                     Delivery Partner
+                  </Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity 
+                  style={[styles.typeSwitchBtn, entryKind === 'visitor' && styles.typeSwitchBtnActive]}
+                  onPress={() => {
+                    setEntryKind('visitor');
+                    setVisitorName('');
+                  }}
+                  activeOpacity={0.8}
+                >
+                  <User size={16} color={entryKind === 'visitor' ? '#FFFFFF' : '#475569'} strokeWidth={1.75} />
+                  <Text style={[styles.typeSwitchText, entryKind === 'visitor' && styles.typeSwitchTextActive]}>
+                    Personal Visitor
                   </Text>
                 </TouchableOpacity>
               </View>
@@ -2370,9 +2690,14 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
                   {dropdownOpen === 'tower' && (
                     <View style={styles.dropdownMenu}>
                       <ScrollView style={{ maxHeight: 170 }} nestedScrollEnabled>
-                        {propertyHierarchy.length === 0 ? (
+                        {loadingHierarchy && propertyHierarchy.length === 0 ? (
+                          <View style={{ padding: 8, gap: 8 }}>
+                            <ShimmerBox height={36} borderRadius={10} />
+                            <ShimmerBox height={36} borderRadius={10} />
+                          </View>
+                        ) : propertyHierarchy.length === 0 ? (
                           <Text style={styles.dropdownEmptyText}>
-                            {loadingHierarchy ? 'Loading towers from database...' : 'No blocks/towers found for this apartment.'}
+                            No blocks/towers found for this apartment.
                           </Text>
                         ) : (
                           propertyHierarchy.map((blk) => {
@@ -2579,10 +2904,13 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
 
                     {/* Clean Uniform Row & Column Grid of Flats */}
                     {loadingFloorResidents ? (
-                      <View style={{ paddingVertical: 10, paddingHorizontal: 16 }}>
-                        <Text style={{ fontSize: 12, fontWeight: '600', color: '#2563EB' }}>
-                          Syncing live owner &amp; tenant data from SQL...
-                        </Text>
+                      <View style={{ paddingVertical: 10, paddingHorizontal: 16, gap: 8 }}>
+                        <ShimmerBox width="60%" height={12} borderRadius={6} />
+                        <View style={{ flexDirection: 'row', gap: 8 }}>
+                          <ShimmerBox width="31%" height={44} borderRadius={10} />
+                          <ShimmerBox width="31%" height={44} borderRadius={10} />
+                          <ShimmerBox width="31%" height={44} borderRadius={10} />
+                        </View>
                       </View>
                     ) : null}
                     <ScrollView showsVerticalScrollIndicator contentContainerStyle={styles.matrixScrollContent}>
@@ -2818,8 +3146,7 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
             <View style={styles.sheetHeader}>
               <View>
                 <Text style={styles.sheetTitle}>Vehicle Entry Log</Text>
-                <Text style={styles.sheetSub}>Record vehicle plate and destination flat</Text>
-              </View>
+                  </View>
               <TouchableOpacity onPress={() => setVehicleModalOpen(false)} style={styles.closeBtn}>
                 <X size={20} color="#475569" strokeWidth={1.75} />
               </TouchableOpacity>
@@ -2880,109 +3207,7 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
         </View>
       </Modal>
 
-      {/* =========================================================================
-          MODAL: SUPERVISOR AUDIT LOG (1% Usage)
-         ========================================================================= */}
-      <Modal visible={supervisorModalOpen} animationType="slide" transparent>
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalSheet}>
-            <View style={styles.sheetHeader}>
-              <View>
-                <Text style={styles.sheetTitle}>Supervisor Shift Log</Text>
-                <Text style={styles.sheetSub}>Gate 1 security logs & incident reports</Text>
-              </View>
-              <TouchableOpacity onPress={() => setSupervisorModalOpen(false)} style={styles.closeBtn}>
-                <X size={20} color="#475569" strokeWidth={1.75} />
-              </TouchableOpacity>
-            </View>
-
-            <ScrollView contentContainerStyle={styles.sheetContent}>
-              <View style={styles.supervisorStatsGrid}>
-                <View style={styles.superStatCard}>
-                  <Text style={styles.superStatValue}>{entries.length}</Text>
-                  <Text style={styles.superStatLabel}>Total Logs Today</Text>
-                </View>
-                <View style={styles.superStatCard}>
-                  <Text style={[styles.superStatValue, { color: '#059669' }]}>{inCount}</Text>
-                  <Text style={styles.superStatLabel}>Currently Inside</Text>
-                </View>
-                <View style={styles.superStatCard}>
-                  <Text style={[styles.superStatValue, { color: '#2563EB' }]}>2.4 min</Text>
-                  <Text style={styles.superStatLabel}>Avg Approval Time</Text>
-                </View>
-              </View>
-
-              <View style={styles.supervisorDutyCard}>
-                <View style={styles.supervisorDutyTitleRow}>
-                  <Text style={styles.dutyTitle}>Current Shift: Morning (06:00 - 14:00)</Text>
-                  <View style={[styles.dutyBadgeModal, isOnDuty ? styles.dutyBadgeActive : styles.dutyBadgeInactive]}>
-                    <Text style={[styles.dutyBadgeModalText, isOnDuty ? styles.dutyBadgeActiveText : styles.dutyBadgeInactiveText]}>
-                      {isOnDuty ? '🟢 Active On Duty' : '⚪ Off Duty'}
-                    </Text>
-                  </View>
-                </View>
-
-                <Text style={styles.dutyGuard}>Guard on Duty: Surender Pal (ID: GD-882)</Text>
-
-                <View style={styles.modalShiftDurationCard}>
-                  <View style={styles.modalShiftDurationRow}>
-                    <Clock size={15} color="#2563EB" strokeWidth={2} />
-                    <Text style={styles.modalShiftDurationLabel}>Calculated Duty Duration:</Text>
-                    <Text style={styles.modalShiftDurationVal}>{formatDuration(shiftDurationSeconds)}</Text>
-                  </View>
-                  <Text style={styles.modalShiftStartTimeNote}>
-                    Shift Started At: {shiftStartTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                  </Text>
-                </View>
-
-                <TouchableOpacity
-                  style={[styles.modalDutyBtn, isOnDuty ? styles.modalDutyLogoutBtn : styles.modalDutyLoginBtn]}
-                  onPress={() => {
-                    setSupervisorModalOpen(false);
-                    if (isOnDuty) {
-                      setLogoutModalOpen(true);
-                    } else {
-                      handleStartDuty();
-                    }
-                  }}
-                  activeOpacity={0.85}
-                >
-                  <LogOut size={15} color="#FFFFFF" strokeWidth={2} />
-                  <Text style={styles.modalDutyBtnText}>
-                    {isOnDuty ? 'Log Out Guard Shift' : 'Log In Guard Shift'}
-                  </Text>
-                </TouchableOpacity>
-
-                {navigation?.navigate && (
-                  <TouchableOpacity
-                    style={[styles.modalDutyBtn, { backgroundColor: '#2563EB', marginTop: 10 }]}
-                    onPress={() => {
-                      setSupervisorModalOpen(false);
-                      navigation.navigate('SupervisorDashboard');
-                    }}
-                    activeOpacity={0.85}
-                  >
-                    <SlidersHorizontal size={15} color="#FFFFFF" strokeWidth={2} />
-                    <Text style={styles.modalDutyBtnText}>
-                      Open Supervisor Console (Table & Cards)
-                    </Text>
-                  </TouchableOpacity>
-                )}
-
-                <Text style={styles.dutyNote}>All biometric barriers and boom gates operational.</Text>
-              </View>
-
-              <TouchableOpacity 
-                style={styles.closeSheetBtn}
-                onPress={() => setSupervisorModalOpen(false)}
-                activeOpacity={0.85}
-              >
-                <Text style={styles.closeSheetBtnText}>Back to Console</Text>
-              </TouchableOpacity>
-            </ScrollView>
-          </View>
-        </View>
-      </Modal>
+      {/* Logout Confirmation Modal rendered cleanly below */}
 
       {/* =========================================================================
           MODAL: GUARD LOGOUT CONFIRMATION WITH TOTAL SHIFT DURATION
@@ -3002,12 +3227,19 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
             <View style={styles.logoutSummaryCard}>
               <View style={styles.logoutSummaryRow}>
                 <Text style={styles.logoutSummaryLabel}>Guard Name:</Text>
-                <Text style={styles.logoutSummaryVal}>Surender Pal (GD-882)</Text>
+                <Text style={styles.logoutSummaryVal}>
+                  {String(storedAuthUser?.name || storedAuthUser?.fullName || 'Main Gate Guard')}
+                </Text>
               </View>
               <View style={styles.logoutSummaryRow}>
                 <Text style={styles.logoutSummaryLabel}>Shift Login Time:</Text>
                 <Text style={styles.logoutSummaryVal}>
-                  {shiftStartTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                  {new Date(dutyState.startTime).toLocaleTimeString('en-US', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                    hour12: true,
+                  })}
                 </Text>
               </View>
               <View style={styles.logoutSummaryRow}>
@@ -3073,6 +3305,51 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
         </View>
       </Modal>
 
+      {/* Floating Live Resident-Approved Gate Pass Banner (One-Tap Allow In) */}
+      {residentPassAlert && (
+        <View style={[styles.livePassAlertCard, isDesktop && { maxWidth: 420, right: 24, left: 'auto' as any }]}>
+          <View style={styles.livePassAlertRow}>
+            <View style={styles.livePassAlertIcon}>
+              <Bell size={18} color="#FFFFFF" strokeWidth={2.2} />
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={styles.livePassAlertTitle}>RESIDENT ALLOWED GATE PASS</Text>
+              <Text style={styles.livePassAlertName} numberOfLines={1}>
+                {residentPassAlert.name}{residentPassAlert.flat ? ` • Flat ${residentPassAlert.flat}` : ''}
+              </Text>
+            </View>
+            <TouchableOpacity onPress={() => setResidentPassAlert(null)} style={{ padding: 4 }}>
+              <X size={16} color="#64748B" />
+            </TouchableOpacity>
+          </View>
+          <View style={styles.livePassAlertActions}>
+            <TouchableOpacity
+              style={styles.livePassAllowBtn}
+              onPress={async () => {
+                const targetId = residentPassAlert.id;
+                setResidentPassAlert(null);
+                await handleAllowIn(targetId);
+              }}
+              activeOpacity={0.85}
+            >
+              <Check size={15} color="#FFFFFF" strokeWidth={2.4} />
+              <Text style={styles.livePassAllowBtnText}>Allow In</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.livePassViewBtn}
+              onPress={() => {
+                setResidentPassAlert(null);
+                handleSelectQueue('pending');
+                setCurrentScreen('visitors');
+              }}
+              activeOpacity={0.85}
+            >
+              <Text style={styles.livePassViewBtnText}>View Queue</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      )}
+
       </SafeAreaView>
     </LinearGradient>
   );
@@ -3086,53 +3363,150 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: 'transparent',
   },
+  mainShell: {
+    flex: 1,
+    minWidth: 0,
+  },
+  livePassAlertCard: {
+    position: 'absolute',
+    bottom: 88,
+    left: 14,
+    right: 14,
+    borderRadius: 24,
+    padding: 14,
+    backgroundColor: 'rgba(255, 255, 255, 0.90)',
+    borderWidth: 1.5,
+    borderColor: 'rgba(16, 185, 129, 0.50)',
+    zIndex: 90,
+    ...Platform.select({
+      web: {
+        ...residentGlassWeb.glassModal,
+      } as any,
+    }),
+  },
+  livePassAlertRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  livePassAlertIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 13,
+    backgroundColor: '#059669',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  livePassAlertTitle: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#047857',
+    letterSpacing: 0.6,
+  },
+  livePassAlertName: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: '#0F172A',
+    marginTop: 1,
+  },
+  livePassAlertActions: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 11,
+  },
+  livePassAllowBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#059669',
+    borderRadius: 14,
+    paddingVertical: 10,
+  },
+  livePassAllowBtnText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  livePassViewBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 14,
+    backgroundColor: 'rgba(239, 246, 255, 0.92)',
+    borderWidth: 1,
+    borderColor: 'rgba(191, 219, 254, 0.9)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  livePassViewBtnText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#2563EB',
+  },
   header: {
-    backgroundColor: 'rgba(255, 255, 255, 0.75)',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
+    marginHorizontal: 12,
+    marginTop: 10,
+    marginBottom: 4,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 24,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    borderBottomWidth: 1,
-    borderBottomColor: 'rgba(255, 255, 255, 0.95)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.88)',
     ...Platform.select({
       web: {
-        backdropFilter: 'blur(20px) saturate(175%)',
-        WebkitBackdropFilter: 'blur(20px) saturate(175%)',
-        boxShadow: '0 4px 20px -4px rgba(37, 99, 235, 0.08)',
+        ...residentGlassWeb.floatingHeader,
       } as any,
     }),
+  },
+  headerDesktop: {
+    marginHorizontal: 20,
+    marginTop: 12,
+    paddingHorizontal: 18,
+    paddingVertical: 10,
   },
   headerLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 10,
+    flex: 1,
+    minWidth: 0,
   },
   backButton: {
     padding: 4,
     marginRight: 2,
   },
   logoBadge: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
-    backgroundColor: 'rgba(239, 246, 255, 0.90)',
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: '#FFFFFF',
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
-    borderColor: 'rgba(191, 219, 254, 0.85)',
+    borderColor: 'rgba(226, 232, 240, 0.90)',
     overflow: 'hidden',
   },
   logoImage: {
     width: '100%',
     height: '100%',
-    borderRadius: 9,
+    borderRadius: 11,
   },
   headerTitle: {
-    fontSize: 18,
+    fontSize: 16,
     fontWeight: '800',
-    color: '#000000',
-    letterSpacing: 0.2,
+    color: '#0F172A',
+    letterSpacing: -0.2,
+  },
+  headerSubtitle: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#3B82F6',
+    letterSpacing: 1.0,
+    marginTop: 1,
   },
   headerRight: {
     flexDirection: 'row',
@@ -3159,23 +3533,33 @@ const styles = StyleSheet.create({
   // Ambient Glow Spheres for Frosted Glass Depth
   ambientGlowTop: {
     position: 'absolute',
-    top: -40,
-    right: -30,
-    width: 280,
-    height: 280,
-    borderRadius: 140,
-    backgroundColor: 'rgba(59, 130, 246, 0.22)',
-    ...Platform.select({ web: { filter: 'blur(70px)', pointerEvents: 'none' } as any }),
+    top: -60,
+    left: -50,
+    width: 340,
+    height: 340,
+    borderRadius: 170,
+    backgroundColor: 'rgba(96, 165, 250, 0.28)',
+    ...Platform.select({ web: { filter: 'blur(75px)', pointerEvents: 'none' } as any }),
   },
   ambientGlowBottom: {
     position: 'absolute',
-    bottom: 100,
-    left: -40,
-    width: 260,
-    height: 260,
-    borderRadius: 130,
-    backgroundColor: 'rgba(37, 99, 235, 0.16)',
-    ...Platform.select({ web: { filter: 'blur(70px)', pointerEvents: 'none' } as any }),
+    bottom: 60,
+    left: '25%' as any,
+    width: 300,
+    height: 300,
+    borderRadius: 150,
+    backgroundColor: 'rgba(129, 140, 248, 0.18)',
+    ...Platform.select({ web: { filter: 'blur(75px)', pointerEvents: 'none' } as any }),
+  },
+  ambientGlowCenter: {
+    position: 'absolute',
+    top: '28%' as any,
+    right: -60,
+    width: 340,
+    height: 340,
+    borderRadius: 170,
+    backgroundColor: 'rgba(56, 189, 248, 0.20)',
+    ...Platform.select({ web: { filter: 'blur(80px)', pointerEvents: 'none' } as any }),
   },
 
   // Main Scroll
@@ -3201,27 +3585,20 @@ const styles = StyleSheet.create({
     width: '100%',
     maxWidth: 460,
     maxHeight: '100%',
-    backgroundColor: 'rgba(255, 255, 255, 0.50)',
-    borderRadius: 24,
+    backgroundColor: 'rgba(255, 255, 255, 0.44)',
+    borderRadius: 28,
     borderWidth: 1.5,
-    borderColor: 'rgba(255, 255, 255, 0.95)',
+    borderColor: 'rgba(255, 255, 255, 0.90)',
     overflow: 'hidden',
-    shadowColor: '#2563EB',
-    shadowOffset: { width: 0, height: 16 },
-    shadowOpacity: 0.14,
-    shadowRadius: 36,
-    elevation: 8,
     ...Platform.select({
       web: {
-        backdropFilter: 'blur(28px) saturate(190%)',
-        WebkitBackdropFilter: 'blur(28px) saturate(190%)',
-        boxShadow: '0 20px 40px -10px rgba(37, 99, 235, 0.15), inset 0 1.5px 0 rgba(255, 255, 255, 0.95), inset 0 -1px 0 rgba(191, 219, 254, 0.35)',
+        ...residentGlassWeb.glassCard,
       } as any,
     }),
   },
   cardGradientInner: {
     padding: 22,
-    borderRadius: 24,
+    borderRadius: 28,
   },
   otpHeaderBox: {
     alignItems: 'center',
@@ -3272,12 +3649,12 @@ const styles = StyleSheet.create({
     flex: 1,
     maxWidth: 48,
     height: 54,
-    borderRadius: 14,
+    borderRadius: 16,
     borderWidth: 1.5,
-    borderColor: 'rgba(255, 255, 255, 0.95)',
+    borderColor: 'rgba(255, 255, 255, 0.88)',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'rgba(255, 255, 255, 0.65)',
+    backgroundColor: 'rgba(255, 255, 255, 0.54)',
     shadowColor: '#2563EB',
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.05,
@@ -3287,7 +3664,7 @@ const styles = StyleSheet.create({
       web: {
         backdropFilter: 'blur(16px)',
         WebkitBackdropFilter: 'blur(16px)',
-        boxShadow: '0 4px 12px rgba(37, 99, 235, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.95)',
+        boxShadow: '0 4px 12px rgba(37, 99, 235, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.95)',
       } as any,
     }),
   },
@@ -3327,12 +3704,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'rgba(255, 255, 255, 0.85)',
+    backgroundColor: 'rgba(255, 255, 255, 0.58)',
     borderWidth: 1.5,
-    borderColor: 'rgba(255, 255, 255, 0.95)',
+    borderColor: 'rgba(255, 255, 255, 0.90)',
     paddingHorizontal: 18,
     paddingVertical: 13,
-    borderRadius: 14,
+    borderRadius: 16,
     gap: 6,
     shadowColor: '#2563EB',
     shadowOffset: { width: 0, height: 4 },
@@ -3423,17 +3800,17 @@ const styles = StyleSheet.create({
   verificationPopupCard: {
     width: '100%',
     maxWidth: 400,
-    backgroundColor: '#FFFFFF',
-    borderRadius: 24,
+    backgroundColor: 'rgba(255, 255, 255, 0.84)',
+    borderRadius: 28,
     padding: 24,
     alignItems: 'center',
     borderWidth: 1.5,
     position: 'relative',
-    shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 18 },
-    shadowOpacity: 0.22,
-    shadowRadius: 32,
-    elevation: 12,
+    ...Platform.select({
+      web: {
+        ...residentGlassWeb.glassModal,
+      } as any,
+    }),
   },
   verificationPopupCardSuccess: {
     borderColor: '#A7F3D0',
@@ -3650,10 +4027,10 @@ const styles = StyleSheet.create({
   dialKey: {
     width: '31%',
     height: 52,
-    borderRadius: 14,
-    backgroundColor: 'rgba(255, 255, 255, 0.72)',
+    borderRadius: 16,
+    backgroundColor: 'rgba(255, 255, 255, 0.56)',
     borderWidth: 1.5,
-    borderColor: 'rgba(255, 255, 255, 0.95)',
+    borderColor: 'rgba(255, 255, 255, 0.90)',
     alignItems: 'center',
     justifyContent: 'center',
     shadowColor: '#2563EB',
@@ -3709,22 +4086,15 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: 'rgba(255, 255, 255, 0.85)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.95)',
-    borderRadius: 16,
+    backgroundColor: 'rgba(255, 255, 255, 0.54)',
+    borderWidth: 1.5,
+    borderColor: 'rgba(255, 255, 255, 0.88)',
+    borderRadius: 20,
     padding: 14,
     marginTop: 14,
-    shadowColor: '#2563EB',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.08,
-    shadowRadius: 16,
-    elevation: 2,
     ...Platform.select({
       web: {
-        backdropFilter: 'blur(16px)',
-        WebkitBackdropFilter: 'blur(16px)',
-        boxShadow: '0 6px 20px -4px rgba(37, 99, 235, 0.08)',
+        ...residentGlassWeb.glassCard,
       } as any,
     }),
   },
@@ -3750,6 +4120,13 @@ const styles = StyleSheet.create({
   visitorsScreenContainer: {
     padding: 16,
     paddingBottom: 90,
+  },
+  visitorsScreenContainerDesktop: {
+    padding: 20,
+    paddingBottom: 40,
+    maxWidth: 980,
+    width: '100%',
+    alignSelf: 'center',
   },
   simpleActionRow: {
     flexDirection: 'row',
@@ -3795,22 +4172,15 @@ const styles = StyleSheet.create({
   },
   secondaryVehicleCard: {
     flex: 1,
-    backgroundColor: 'rgba(255, 255, 255, 0.85)',
-    borderRadius: 16,
+    backgroundColor: 'rgba(255, 255, 255, 0.54)',
+    borderRadius: 22,
     padding: 14,
     alignItems: 'center',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.95)',
-    shadowColor: '#2563EB',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.08,
-    shadowRadius: 16,
-    elevation: 2,
+    borderWidth: 1.5,
+    borderColor: 'rgba(255, 255, 255, 0.88)',
     ...Platform.select({
       web: {
-        backdropFilter: 'blur(16px)',
-        WebkitBackdropFilter: 'blur(16px)',
-        boxShadow: '0 8px 24px -4px rgba(37, 99, 235, 0.08)',
+        ...residentGlassWeb.glassCard,
       } as any,
     }),
   },
@@ -3842,18 +4212,18 @@ const styles = StyleSheet.create({
   },
   queueTabsBar: {
     flexDirection: 'row',
-    backgroundColor: 'rgba(255, 255, 255, 0.60)',
-    borderRadius: 14,
+    backgroundColor: 'rgba(255, 255, 255, 0.48)',
+    borderRadius: 18,
     padding: 4,
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.85)',
+    borderColor: 'rgba(255, 255, 255, 0.86)',
     gap: 6,
     marginBottom: 12,
     ...Platform.select({
       web: {
-        backdropFilter: 'blur(12px) saturate(175%)',
-        WebkitBackdropFilter: 'blur(12px) saturate(175%)',
-        boxShadow: '0 4px 16px -2px rgba(37, 99, 235, 0.06)',
+        backdropFilter: 'blur(16px) saturate(180%)',
+        WebkitBackdropFilter: 'blur(16px) saturate(180%)',
+        boxShadow: '0 4px 16px -2px rgba(37, 99, 235, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.95)',
       } as any,
     }),
   },
@@ -3912,19 +4282,19 @@ const styles = StyleSheet.create({
   searchBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(255, 255, 255, 0.70)',
-    borderRadius: 12,
+    backgroundColor: 'rgba(255, 255, 255, 0.54)',
+    borderRadius: 16,
     paddingHorizontal: 12,
     paddingVertical: 8,
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.90)',
+    borderWidth: 1.5,
+    borderColor: 'rgba(255, 255, 255, 0.88)',
     marginBottom: 12,
     gap: 8,
     ...Platform.select({
       web: {
-        backdropFilter: 'blur(12px)',
-        WebkitBackdropFilter: 'blur(12px)',
-        boxShadow: '0 4px 12px -2px rgba(37, 99, 235, 0.05)',
+        backdropFilter: 'blur(16px) saturate(180%)',
+        WebkitBackdropFilter: 'blur(16px) saturate(180%)',
+        boxShadow: '0 4px 14px -2px rgba(37, 99, 235, 0.06)',
       } as any,
     }),
   },
@@ -3937,22 +4307,15 @@ const styles = StyleSheet.create({
 
   // Entry Cards
   entryCard: {
-    backgroundColor: 'rgba(255, 255, 255, 0.88)',
-    borderRadius: 16,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.95)',
+    backgroundColor: 'rgba(255, 255, 255, 0.54)',
+    borderRadius: 24,
+    padding: 15,
+    borderWidth: 1.5,
+    borderColor: 'rgba(255, 255, 255, 0.88)',
     marginBottom: 12,
-    shadowColor: '#2563EB',
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.11,
-    shadowRadius: 28,
-    elevation: 3,
     ...Platform.select({
       web: {
-        backdropFilter: 'blur(20px)',
-        WebkitBackdropFilter: 'blur(20px)',
-        boxShadow: '0 10px 28px -8px rgba(37, 99, 235, 0.11), inset 0 1px 0 rgba(255, 255, 255, 0.95)',
+        ...residentGlassWeb.glassCard,
       } as any,
     }),
   },
@@ -4171,16 +4534,16 @@ const styles = StyleSheet.create({
   cardDetailPopupCard: {
     width: '100%',
     maxWidth: 420,
-    backgroundColor: '#FFFFFF',
-    borderRadius: 22,
+    backgroundColor: 'rgba(255, 255, 255, 0.84)',
+    borderRadius: 28,
     padding: 20,
     borderWidth: 1.5,
-    borderColor: '#DBEAFE',
-    shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 18 },
-    shadowOpacity: 0.22,
-    shadowRadius: 32,
-    elevation: 12,
+    borderColor: 'rgba(255, 255, 255, 0.92)',
+    ...Platform.select({
+      web: {
+        ...residentGlassWeb.glassModal,
+      } as any,
+    }),
   },
   cardDetailHeaderRow: {
     flexDirection: 'row',
@@ -4421,24 +4784,14 @@ const styles = StyleSheet.create({
     left: 16,
     right: 16,
     height: 62,
-    backgroundColor: 'rgba(255, 255, 255, 0.85)',
-    borderRadius: 22,
-    borderWidth: 1.5,
-    borderColor: 'rgba(255, 255, 255, 0.95)',
+    borderRadius: 26,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-around',
     paddingHorizontal: 8,
-    shadowColor: '#2563EB',
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.14,
-    shadowRadius: 28,
-    elevation: 8,
     ...Platform.select({
       web: {
-        backdropFilter: 'blur(24px) saturate(190%)',
-        WebkitBackdropFilter: 'blur(24px) saturate(190%)',
-        boxShadow: '0 12px 32px -4px rgba(37, 99, 235, 0.14), inset 0 1.5px 0 rgba(255, 255, 255, 0.95), inset 0 -1px 0 rgba(191, 219, 254, 0.40)',
+        ...residentGlassWeb.glassDock,
       } as any,
     }),
   },
@@ -4473,23 +4826,16 @@ const styles = StyleSheet.create({
 
   // Scanner Modal
   scannerCard: {
-    backgroundColor: 'rgba(255, 255, 255, 0.92)',
-    borderRadius: 20,
+    backgroundColor: 'rgba(255, 255, 255, 0.82)',
+    borderRadius: 28,
     marginHorizontal: 20,
     padding: 20,
     alignItems: 'center',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.95)',
-    shadowColor: '#2563EB',
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.15,
-    shadowRadius: 28,
-    elevation: 10,
+    borderWidth: 1.5,
+    borderColor: 'rgba(255, 255, 255, 0.92)',
     ...Platform.select({
       web: {
-        backdropFilter: 'blur(24px)',
-        WebkitBackdropFilter: 'blur(24px)',
-        boxShadow: '0 16px 36px -8px rgba(37, 99, 235, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.95)',
+        ...residentGlassWeb.glassModal,
       } as any,
     }),
   },
@@ -4574,23 +4920,16 @@ const styles = StyleSheet.create({
     }),
   },
   modalSheet: {
-    backgroundColor: 'rgba(255, 255, 255, 0.94)',
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
+    backgroundColor: 'rgba(255, 255, 255, 0.84)',
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
     maxHeight: '88%',
     paddingBottom: 24,
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.95)',
-    shadowColor: '#2563EB',
-    shadowOffset: { width: 0, height: -6 },
-    shadowOpacity: 0.12,
-    shadowRadius: 24,
-    elevation: 16,
+    borderWidth: 1.5,
+    borderColor: 'rgba(255, 255, 255, 0.92)',
     ...Platform.select({
       web: {
-        backdropFilter: 'blur(24px)',
-        WebkitBackdropFilter: 'blur(24px)',
-        boxShadow: '0 -8px 32px -4px rgba(37, 99, 235, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.95)',
+        ...residentGlassWeb.glassModal,
       } as any,
     }),
   },
@@ -5192,9 +5531,9 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   logoutModalCard: {
-    backgroundColor: 'rgba(255, 255, 255, 0.94)',
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
+    backgroundColor: 'rgba(255, 255, 255, 0.86)',
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
     borderBottomLeftRadius: 0,
     borderBottomRightRadius: 0,
     paddingHorizontal: 22,
@@ -5202,17 +5541,11 @@ const styles = StyleSheet.create({
     paddingBottom: Platform.OS === 'ios' ? 38 : 28,
     width: '100%',
     alignItems: 'center',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.95)',
-    shadowColor: '#2563EB',
-    shadowOffset: { width: 0, height: -6 },
-    shadowOpacity: 0.12,
-    shadowRadius: 20,
-    elevation: 20,
+    borderWidth: 1.5,
+    borderColor: 'rgba(255, 255, 255, 0.92)',
     ...Platform.select({
       web: {
-        backdropFilter: 'blur(24px)',
-        WebkitBackdropFilter: 'blur(24px)',
+        ...residentGlassWeb.glassModal,
       } as any,
     }),
   },
@@ -5313,23 +5646,17 @@ const styles = StyleSheet.create({
   },
 
   sosCard: {
-    backgroundColor: 'rgba(255, 255, 255, 0.95)',
-    borderRadius: 20,
+    backgroundColor: 'rgba(255, 255, 255, 0.86)',
+    borderRadius: 28,
     marginHorizontal: 24,
     padding: 24,
     alignItems: 'center',
     gap: 10,
-    borderWidth: 1,
-    borderColor: 'rgba(244, 63, 94, 0.25)',
-    shadowColor: '#E11D48',
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.15,
-    shadowRadius: 24,
-    elevation: 8,
+    borderWidth: 1.5,
+    borderColor: 'rgba(244, 63, 94, 0.30)',
     ...Platform.select({
       web: {
-        backdropFilter: 'blur(20px)',
-        WebkitBackdropFilter: 'blur(20px)',
+        ...residentGlassWeb.glassModal,
       } as any,
     }),
   },
@@ -5492,14 +5819,16 @@ const styles = StyleSheet.create({
     width: '100%',
     maxWidth: 680,
     maxHeight: '88%',
-    backgroundColor: '#FFFFFF',
-    borderRadius: 20,
+    backgroundColor: 'rgba(255, 255, 255, 0.84)',
+    borderRadius: 28,
+    borderWidth: 1.5,
+    borderColor: 'rgba(255, 255, 255, 0.92)',
     overflow: 'hidden',
-    shadowColor: '#000000',
-    shadowOffset: { width: 0, height: 14 },
-    shadowOpacity: 0.28,
-    shadowRadius: 28,
-    elevation: 16,
+    ...Platform.select({
+      web: {
+        ...residentGlassWeb.glassModal,
+      } as any,
+    }),
   },
   matrixHeader: {
     flexDirection: 'row',

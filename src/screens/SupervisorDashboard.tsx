@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { 
   View, 
   Text, 
@@ -13,11 +13,29 @@ import {
   Platform 
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
-import { colors, gradients } from '../theme/colors';
+import { colors, gradients, residentGlassWeb } from '../theme/colors';
 import { Card } from '../components/Card';
+import { SecuritySidebar, SecuritySidebarNavItem } from '../components/SecuritySidebar';
+import { SecurityProfileView } from '../components/SecurityProfileView';
+import { SecurityEntryModal } from '../components/SecurityEntryModal';
+import { SecurityVehicleModal } from '../components/SecurityVehicleModal';
+import { PaginationBar } from '../components/PaginationBar';
+import {
+  ShimmerKpiGrid,
+  ShimmerTableOrCards,
+  ShimmerProfileCards,
+} from '../components/ShimmerSkeleton';
 import securityApi from '../services/securityApi';
+import {
+  initSecurityAudioUnlock,
+  playSecurityGateRing,
+  getSecurityPushPermission,
+  requestSecurityPushPermission,
+  sendSecurityPushNotification,
+} from '../utils/securityNotifications';
 import { 
-  Users, 
+  Users,
+  Bell, 
   Clock, 
   MapPin, 
   Phone, 
@@ -39,16 +57,46 @@ import {
   Truck,
   UserCheck,
   ChevronRight,
-  LayoutDashboard
+  LayoutDashboard,
+  Ticket,
+  CheckCircle2,
+  User,
+  Plus,
+  Filter,
+  ChevronDown,
+  Check,
+  Calendar
 } from 'lucide-react-native';
 
 interface SupervisorDashboardProps {
   navigation?: any;
 }
 
-type TabType = 'logins' | 'vehicles' | 'employees';
-type MobilePageType = 'overview' | TabType;
-type ViewMode = 'cards' | 'table';
+type TabType = 'passes' | 'vehicles' | 'logins' | 'employees';
+type MobilePageType = 'overview' | TabType | 'profile';
+
+interface GatePassRecord {
+  id: string;
+  requestId?: string;
+  passType: string;
+  visitorName: string;
+  visitorPhone: string;
+  purpose: string;
+  destination: string;
+  gate: string;
+  vehicleNumber: string;
+  issuedBySource: 'Security Guard' | 'Security Supervisor' | 'Resident' | 'RWA' | 'Agency / Tech';
+  issuedByName: string;
+  allowedByName: string;
+  exitedByName: string;
+  entryTime: string;
+  exitTime: string;
+  createdAtText: string;
+  dateKey: string;
+  dateLabel: string;
+  status: 'pending' | 'active' | 'inside' | 'exited' | 'rejected' | 'expired';
+  statusLabel: string;
+}
 
 // --- DATA STRUCTURES ---
 
@@ -86,7 +134,10 @@ interface VehicleRecord {
   status: 'inside' | 'overstay' | 'exited';
   passNumber: string;
   guardOnDuty: string;
+  issuedByDisplay?: string;
+  allowedByDisplay?: string;
   phone: string;
+  actionPassId?: string;
 }
 
 interface EmployeeRecord {
@@ -114,23 +165,129 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
   const isSmallPhone = width < 380;
   const isDesktop = width >= 768;
   const isWide = width >= 1150;
+  const sidebarWidth = width >= 1024 ? 264 : 238;
+  const [storedUser, setStoredUser] = useState<Record<string, unknown> | null>(() => securityApi.getStoredUser());
 
   const [mobilePage, setMobilePage] = useState<MobilePageType>(() => {
     try {
       const saved = typeof localStorage !== 'undefined' ? localStorage.getItem('bee_security_supervisor_page') : null;
-      if (saved === 'logins' || saved === 'vehicles' || saved === 'employees' || saved === 'overview') {
+      if (saved === 'passes' || saved === 'logins' || saved === 'vehicles' || saved === 'employees' || saved === 'overview' || saved === 'profile') {
         return saved;
       }
     } catch { /* ignore */ }
     return 'overview';
   });
-  const [activeTab, setActiveTab] = useState<TabType>('logins');
-  const [viewMode, setViewMode] = useState<ViewMode>('cards');
+  const [activeTab, setActiveTab] = useState<TabType>('passes');
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [selectedDate, setSelectedDate] = useState<string>('');
+  const [filterDropdownOpen, setFilterDropdownOpen] = useState(false);
+  const [actionBusyId, setActionBusyId] = useState<string | null>(null);
+  const [entryModalOpen, setEntryModalOpen] = useState(false);
+  const [vehicleModalOpen, setVehicleModalOpen] = useState(false);
+  const [pushPerm, setPushPerm] = useState(() => getSecurityPushPermission());
+  const [supPassAlert, setSupPassAlert] = useState<GatePassRecord | null>(null);
+  const seenSupApprovedRef = useRef<Set<string> | null>(null);
+
+  useEffect(() => {
+    initSecurityAudioUnlock();
+  }, []);
+
+  const handleEnableSupPushAlerts = async () => {
+    const res = await requestSecurityPushPermission();
+    setPushPerm(res);
+    if (res === 'granted') {
+      Alert.alert('Push & Ring Enabled', 'Supervisor notifications and gate approval rings are active.');
+    } else if (res === 'denied') {
+      Alert.alert('Notifications Blocked', 'Please allow notifications in your browser site settings.');
+    } else {
+      playSecurityGateRing('approved');
+    }
+  };
+
+  const detectSupervisorPassAlerts = (mapped: GatePassRecord[]) => {
+    const readyToAllow = mapped.filter(
+      (gp) =>
+        gp.status === 'active' &&
+        (gp.issuedBySource === 'Resident' || gp.issuedBySource === 'RWA' || gp.id.startsWith('GP-'))
+    );
+    if (seenSupApprovedRef.current === null) {
+      seenSupApprovedRef.current = new Set(readyToAllow.map((gp) => gp.id));
+      return;
+    }
+    let freshPass: GatePassRecord | null = null;
+    for (const gp of readyToAllow) {
+      if (!seenSupApprovedRef.current.has(gp.id)) {
+        seenSupApprovedRef.current.add(gp.id);
+        freshPass = gp;
+      }
+    }
+    if (freshPass) {
+      playSecurityGateRing('approved');
+      setSupPassAlert(freshPass);
+      sendSecurityPushNotification({
+        title: `Gate Pass Allowed — ${freshPass.visitorName}`,
+        body: `${freshPass.issuedBySource}: ${freshPass.issuedByName} • ${freshPass.destination}`,
+        tag: `sup-pass-${freshPass.id}`,
+        onClick: () => setMobilePage('passes'),
+      });
+    }
+    setSupPassAlert((prev) => {
+      if (!prev) return null;
+      const latest = mapped.find((gp) => gp.id === prev.id);
+      if (latest && latest.status !== 'active' && latest.status !== 'pending') return null;
+      return prev;
+    });
+  };
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [loadingProfile, setLoadingProfile] = useState(() => !securityApi.getStoredUser());
+  const PAGE_SIZE = 10;
+  const [currentPage, setCurrentPage] = useState(1);
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [passesPagination, setPassesPagination] = useState({ total: 0, totalPages: 1 });
+  const [counts, setCounts] = useState({
+    totalPasses: 0,
+    openPending: 0,
+    insideCount: 0,
+    exitedCount: 0,
+    securityIssued: 0,
+    residentRwaIssued: 0,
+    gateVehiclesTotal: 0,
+    gateVehiclesInside: 0,
+    gateVehiclesExited: 0,
+    gateVehiclesOverstay: 0,
+    registeredVehicles: 0,
+    vehiclesInside: 0,
+    vehiclesExited: 0,
+    guardsOnDuty: 0,
+    activeGuards: 0,
+  });
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(searchQuery.trim()), 220);
+    return () => clearTimeout(t);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [mobilePage, statusFilter, debouncedSearch, selectedDate]);
 
   useEffect(() => {
     securityApi.setSavedRoute('SupervisorDashboard');
+    const cachedUser = securityApi.getStoredUser();
+    if (cachedUser) {
+      setLoadingProfile(false);
+      return;
+    }
+    securityApi.getMe().then((me) => {
+      if (me && typeof me === 'object') {
+        const merged = { ...(securityApi.getStoredUser() ?? {}), ...(me as Record<string, unknown>) };
+        securityApi.setStoredUser(merged);
+        setStoredUser(merged);
+      }
+    }).catch(() => { /* ignore */ }).finally(() => {
+      setLoadingProfile(false);
+    });
   }, []);
 
   useEffect(() => {
@@ -139,7 +296,7 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
         localStorage.setItem('bee_security_supervisor_page', mobilePage);
       }
     } catch { /* ignore */ }
-    if (mobilePage !== 'overview') {
+    if (mobilePage !== 'overview' && mobilePage !== 'profile') {
       setActiveTab(mobilePage);
     }
   }, [mobilePage]);
@@ -147,38 +304,356 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
   const openSupervisorSection = (tab: TabType, filter = 'all') => {
     setActiveTab(tab);
     setStatusFilter(filter);
+    setFilterDropdownOpen(false);
     setSearchQuery('');
-    if (!isDesktop) {
-      setMobilePage(tab);
-    }
+    setCurrentPage(1);
+    setMobilePage(tab);
+  };
+
+  const handleSupervisorLogout = async () => {
+    await securityApi.logout();
+    if (navigation?.reset) navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
+    else if (navigation?.navigate) navigation.navigate('Login');
   };
   const [loginRecords, setLoginRecords] = useState<LoginRecord[]>(LOGIN_RECORDS);
   const [vehicleRecords, setVehicleRecords] = useState<VehicleRecord[]>(VEHICLE_RECORDS);
   const [employeeRecords, setEmployeeRecords] = useState<EmployeeRecord[]>(EMPLOYEE_RECORDS);
+  const [gatePassRecords, setGatePassRecords] = useState<GatePassRecord[]>([]);
 
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const [deployments, vehicles, passes] = await Promise.all([
-          securityApi.getSecurityDeployments().catch(() => []),
+  const getLocalYmd = (dateInput?: Date | string | null) => {
+    const d = dateInput ? new Date(dateInput) : new Date();
+    if (Number.isNaN(d.getTime())) return '';
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+
+  const formatDateHeading = (ymd: string) => {
+    if (!ymd) return 'Recent Activity';
+    const todayYmd = getLocalYmd(new Date());
+    const yestDate = new Date();
+    yestDate.setDate(yestDate.getDate() - 1);
+    const yestYmd = getLocalYmd(yestDate);
+    const [y, m, d] = ymd.split('-').map(Number);
+    const pretty = new Date(y, (m || 1) - 1, d || 1).toLocaleDateString([], {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    });
+    if (ymd === todayYmd) return `Today • ${pretty}`;
+    if (ymd === yestYmd) return `Yesterday • ${pretty}`;
+    return pretty;
+  };
+
+  const formatShortDateAndTime = (rawDate?: string | Date | null) => {
+    if (!rawDate) return '-';
+    const d = new Date(rawDate);
+    if (Number.isNaN(d.getTime())) return '-';
+    const dt = d.toLocaleDateString([], { day: '2-digit', month: 'short' });
+    const tm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return `${dt}, ${tm}`;
+  };
+
+  const resolveIssuedBy = (sourceAppRaw: any, roleRaw: any, actorNameRaw: any, fallbackResident?: string): { source: GatePassRecord['issuedBySource']; name: string } => {
+    const src = String(sourceAppRaw || '').toUpperCase();
+    const role = String(roleRaw || '').toUpperCase();
+    const actor = String(actorNameRaw || '').trim();
+    if (role.includes('SUPERVISOR')) {
+      return { source: 'Security Supervisor', name: actor || 'Security Supervisor' };
+    }
+    if (src === 'SECURITY' || role.includes('SECURITY_GUARD') || role === 'GUARD') {
+      return { source: 'Security Guard', name: actor || 'Gate Security Guard' };
+    }
+    if (src === 'RWA' || role.startsWith('RWA')) {
+      return { source: 'RWA', name: actor || 'RWA Committee' };
+    }
+    if (src === 'AGENCY' || role.includes('AGENCY') || role.includes('TECHNICIAN')) {
+      return { source: 'Agency / Tech', name: actor || 'Service Agency' };
+    }
+    return { source: 'Resident', name: actor || fallbackResident || 'Flat Resident' };
+  };
+
+  const mapUnifiedItemToGatePass = (entry: any, idx: number): GatePassRecord => {
+    if (entry?.kind === 'PASS' && entry?.pass) {
+      const p = entry.pass;
+      const reqDoc = p.requestId && typeof p.requestId === 'object' ? p.requestId : null;
+      const issuer = resolveIssuedBy(
+        p.sourceApplication || reqDoc?.source?.application,
+        p.issuedByRole || reqDoc?.requestedBy?.role,
+        p.issuedByName || reqDoc?.requestedBy?.name,
+        reqDoc?.residentName
+      );
+      const rawStatus = String(p.status || 'ACTIVE').toUpperCase();
+      const hasCheckedOut = Boolean(p.checkedOutAt);
+      const hasCheckedIn = Boolean(p.checkedInAt || rawStatus === 'USED');
+      let normStatus: GatePassRecord['status'] = 'active';
+      let statusLabel = 'READY / APPROVED';
+      if (rawStatus === 'REVOKED') {
+        normStatus = 'rejected';
+        statusLabel = 'REVOKED';
+      } else if (rawStatus === 'EXPIRED') {
+        normStatus = 'expired';
+        statusLabel = 'EXPIRED';
+      } else if (hasCheckedOut) {
+        normStatus = 'exited';
+        statusLabel = 'OUTSIDE (EXITED)';
+      } else if (hasCheckedIn) {
+        normStatus = 'inside';
+        statusLabel = 'INSIDE';
+      }
+
+      const createdRaw = p.issuedAt || p.createdAt;
+      const dKey = getLocalYmd(createdRaw);
+      return {
+        id: String(p.publicId || p._id || `GP-${idx + 1}`),
+        requestId: reqDoc?.publicId ? String(reqDoc.publicId) : undefined,
+        passType: String(p.passType || 'GUEST'),
+        visitorName: p.visitor?.name || 'Visitor',
+        visitorPhone: p.visitor?.phoneSnapshot || reqDoc?.visitor?.phone || '',
+        purpose: p.visitor?.purpose || p.visitor?.organization || 'Gate Visit',
+        destination: `${p.apartmentName ? p.apartmentName + ' • ' : ''}Flat ${p.flatNumber || 'Gate'}`,
+        gate: p.accessGate || 'Main Gate',
+        vehicleNumber: p.visitor?.vehicleNumber || '',
+        issuedBySource: issuer.source,
+        issuedByName: issuer.name,
+        allowedByName: p.checkedInByName || (hasCheckedIn ? 'Gate Staff' : 'Pending'),
+        exitedByName: p.checkedOutByName || (hasCheckedOut ? 'Gate Staff' : '-'),
+        entryTime: p.checkedInAt ? new Date(p.checkedInAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '-',
+        exitTime: p.checkedOutAt ? new Date(p.checkedOutAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : (hasCheckedIn ? 'Still Inside' : '-'),
+        createdAtText: formatShortDateAndTime(createdRaw),
+        dateKey: dKey,
+        dateLabel: formatDateHeading(dKey),
+        status: normStatus,
+        statusLabel,
+      };
+    }
+
+    const ar = entry?.request || entry || {};
+    const issuer = resolveIssuedBy(
+      ar.source?.application || 'SECURITY',
+      ar.requestedBy?.role || 'SECURITY_GUARD',
+      ar.requestedBy?.name,
+      ar.residentName
+    );
+    const rawStatus = String(ar.status || 'PENDING_APPROVAL').toUpperCase();
+    let normStatus: GatePassRecord['status'] = 'pending';
+    let statusLabel = 'PENDING APPROVAL';
+    if (rawStatus === 'REJECTED') {
+      normStatus = 'rejected';
+      statusLabel = 'DENIED';
+    } else if (rawStatus === 'EXPIRED') {
+      normStatus = 'expired';
+      statusLabel = 'EXPIRED';
+    } else if (rawStatus === 'APPROVED' || rawStatus === 'ISSUED') {
+      normStatus = 'active';
+      statusLabel = 'APPROVED';
+    }
+
+    const arCreatedRaw = ar.createdAt;
+    const arDateKey = getLocalYmd(arCreatedRaw);
+    return {
+      id: String(ar.publicId || ar._id || `GPR-${idx + 1}`),
+      requestId: ar.publicId ? String(ar.publicId) : undefined,
+      passType: String(ar.visitor?.category || ar.requestType || 'SECURITY_ARRIVAL'),
+      visitorName: ar.visitor?.name || 'Visitor',
+      visitorPhone: ar.visitor?.phone || '',
+      purpose: ar.visitor?.purpose || ar.visitor?.organization || 'Gate Arrival',
+      destination: `${ar.apartmentName ? ar.apartmentName + ' • ' : ''}${ar.blockName ? ar.blockName + ' • ' : ''}Flat ${ar.flatNumber || 'Gate'}`,
+      gate: ar.accessGate || 'Main Gate',
+      vehicleNumber: ar.visitor?.vehicleNumber || '',
+      issuedBySource: issuer.source,
+      issuedByName: issuer.name,
+      allowedByName: normStatus === 'active' ? (ar.residentName || 'Resident Approved') : 'Waiting',
+      exitedByName: '-',
+      entryTime: '-',
+      exitTime: '-',
+      createdAtText: formatShortDateAndTime(arCreatedRaw),
+      dateKey: arDateKey,
+      dateLabel: formatDateHeading(arDateKey),
+      status: normStatus,
+      statusLabel,
+    };
+  };
+
+  // Dedicated Count API call (separate from list/table APIs)
+  const loadCounts = async () => {
+    try {
+      const [restCounts, sqlCounts] = await Promise.all([
+        securityApi.getSecurityCounts().catch(() => ({} as Record<string, number>)),
+        securityApi.getSqlSecurityCounts().catch(() => ({} as Record<string, number>))
+      ]);
+      setCounts({
+        totalPasses: Number(restCounts.totalPasses || 0),
+        openPending: Number(restCounts.openPending || 0),
+        insideCount: Number(restCounts.insideCount || 0),
+        exitedCount: Number(restCounts.exitedCount || 0),
+        securityIssued: Number(restCounts.securityIssued || 0),
+        residentRwaIssued: Number(restCounts.residentRwaIssued || 0),
+        gateVehiclesTotal: Number(restCounts.gateVehiclesTotal || 0),
+        gateVehiclesInside: Number(restCounts.gateVehiclesInside || 0),
+        gateVehiclesExited: Number(restCounts.gateVehiclesExited || 0),
+        gateVehiclesOverstay: Number(restCounts.gateVehiclesOverstay || 0),
+        registeredVehicles: Number(sqlCounts.registeredVehicles || 0),
+        vehiclesInside: Number(sqlCounts.vehiclesInside || 0),
+        vehiclesExited: Number(sqlCounts.vehiclesExited || 0),
+        guardsOnDuty: Number(sqlCounts.guardsOnDuty || 0),
+        activeGuards: Number(sqlCounts.activeGuards || 0),
+      });
+    } catch {
+      // ignore count fetch failures
+    }
+  };
+
+  // Fetch ONLY the APIs needed for the currently visible page
+  const loadActivePageData = async (showShimmer = false, refreshCounts = false) => {
+    if (mobilePage === 'profile') {
+      setInitialLoading(false);
+      return;
+    }
+    if (showShimmer) setInitialLoading(true);
+    try {
+      if (refreshCounts) {
+        await loadCounts();
+      }
+
+      if (mobilePage === 'overview') {
+        if (isDesktop) {
+          const res = await securityApi.getUnifiedSecurityPasses({ page: '1', limit: '5' }).catch(() => ({
+            items: [],
+            pagination: { total: 0, totalPages: 1 }
+          }));
+          const mapped = (res.items || []).map(mapUnifiedItemToGatePass);
+          detectSupervisorPassAlerts(mapped);
+          setGatePassRecords(mapped);
+        }
+        return;
+      }
+
+      if (mobilePage === 'passes') {
+        const res = await securityApi.getUnifiedSecurityPasses({
+          page: String(currentPage),
+          limit: String(PAGE_SIZE),
+          filter: statusFilter,
+          search: debouncedSearch,
+          ...(selectedDate
+            ? {
+                date: selectedDate,
+                tzOffsetMinutes: String(new Date().getTimezoneOffset()),
+              }
+            : {}),
+        });
+        const mapped = (res.items || []).map(mapUnifiedItemToGatePass);
+        detectSupervisorPassAlerts(mapped);
+        setGatePassRecords(mapped);
+        setPassesPagination({
+          total: Number(res.pagination?.total || 0),
+          totalPages: Math.max(1, Number(res.pagination?.totalPages || 1)),
+        });
+        return;
+      }
+
+      if (mobilePage === 'vehicles') {
+        const [vehicles, gateVehicleRes] = await Promise.all([
           securityApi.getVehicles().catch(() => []),
-          securityApi.getGatePasses().catch(() => [])
+          securityApi.getUnifiedSecurityPasses({
+            hasVehicle: 'true',
+            page: '1',
+            limit: '100',
+            ...(selectedDate
+              ? {
+                  date: selectedDate,
+                  tzOffsetMinutes: String(new Date().getTimezoneOffset()),
+                }
+              : {}),
+          }).catch(() => ({
+            items: [],
+            pagination: { total: 0, totalPages: 1 }
+          }))
         ]);
-        if (cancelled) return;
 
-        if (Array.isArray(deployments) && deployments.length > 0) {
-          const derivedLogins: LoginRecord[] = [];
-          const derivedEmployees: EmployeeRecord[] = [];
-          (deployments as any[]).forEach((dep, dIdx) => {
-            const personnel = Array.isArray(dep.assignedPersonnel) ? dep.assignedPersonnel : [];
+        const mappedVehicles: VehicleRecord[] = [];
+        // Gate pass vehicles already sorted newest-first at top
+        (gateVehicleRes.items || [])
+          .map(mapUnifiedItemToGatePass)
+          .filter((gp) => Boolean(gp.vehicleNumber))
+          .forEach((gp, idx) => {
+            const vehStatus: VehicleRecord['status'] =
+              gp.status === 'exited' ? 'exited' : gp.status === 'expired' ? 'overstay' : 'inside';
+            mappedVehicles.push({
+              id: `GP-VEH-${gp.id}-${idx}`,
+              plateNumber: gp.vehicleNumber,
+              vehicleType: gp.passType === 'DELIVERY' ? 'Delivery Vehicle' : 'Visitor / Gate Vehicle',
+              category: gp.passType === 'DELIVERY' ? 'Delivery' : 'Visitor',
+              driverOrResident: gp.visitorName,
+              unitOrDestination: gp.destination,
+              entryGate: gp.gate,
+              exitGate: gp.status === 'exited' ? gp.gate : '-',
+              entryTime: gp.entryTime !== '-' ? gp.entryTime : gp.createdAtText,
+              exitTime: gp.status === 'exited' ? `Exited (${gp.exitTime})` : gp.status === 'inside' ? 'Inside Now' : gp.statusLabel,
+              durationInside: gp.status === 'inside' ? 'Currently Inside' : gp.status === 'exited' ? 'Outside (Exited)' : gp.statusLabel,
+              parkingSlot: 'Visitor Bay',
+              status: vehStatus,
+              passNumber: gp.id,
+              guardOnDuty: gp.issuedByName,
+              issuedByDisplay: `${gp.issuedBySource}: ${gp.issuedByName}`,
+              allowedByDisplay: gp.allowedByName,
+              phone: gp.visitorPhone,
+              actionPassId: gp.id,
+            });
+          });
+
+        if (Array.isArray(vehicles)) {
+          const sortedSql = [...(vehicles as any[])].sort((a, b) => Number(b.id || 0) - Number(a.id || 0));
+          sortedSql.forEach((v, idx) => {
+            mappedVehicles.push({
+              id: `SQL-VEH-${v.id || idx + 1}`,
+              plateNumber: v.vehicleNumber || v.plateNumber || 'N/A',
+              vehicleType: `${v.makeModel || v.vehicleType || 'Vehicle'} (${v.color || 'Std'})`,
+              category: 'Resident',
+              driverOrResident: v.ownerName || 'Resident',
+              unitOrDestination: `${v.propertyName || 'Property'} - ${v.flatNumber || ''}`,
+              entryGate: 'Gate 1 (Main)',
+              exitGate: '-',
+              entryTime: 'Registered',
+              exitTime: v.isActive ? 'Inside (Permit)' : 'Outside / Inactive',
+              durationInside: 'SQL Resident Sticker',
+              parkingSlot: v.parkingSlot || 'Assigned Bay',
+              status: v.isActive ? 'inside' : 'exited',
+              passNumber: v.stickerNumber || `RES-${idx + 1}`,
+              guardOnDuty: 'Resident SQL',
+              issuedByDisplay: `Resident: ${v.ownerName || 'Flat Owner'}`,
+              allowedByDisplay: 'Permanent Resident Permit',
+              phone: ''
+            });
+          });
+        }
+        setVehicleRecords(mappedVehicles);
+        return;
+      }
+
+      if (mobilePage === 'employees' || mobilePage === 'logins') {
+        const deployments = await securityApi.getSecurityDeployments().catch(() => []);
+        const derivedLogins: LoginRecord[] = [];
+        const derivedEmployees: EmployeeRecord[] = [];
+        if (Array.isArray(deployments)) {
+          const newestFirst = [...(deployments as any[])].reverse();
+          newestFirst.forEach((dep, dIdx) => {
+            const rawAssigned = Array.isArray(dep.assignedPersonnel) ? dep.assignedPersonnel : [];
+            const rawNames = Array.isArray(dep.personnelNames) ? dep.personnelNames : [];
+            const personnel =
+              rawAssigned.length > 0
+                ? rawAssigned
+                : rawNames.map((nm: string, idx: number) => ({
+                    id: `${dep.id || dIdx}-${idx}`,
+                    name: nm,
+                    role: 'Gate Security Guard',
+                  }));
+            const propLabel = dep.apartmentName || dep.propertyName || dep.gateName || 'Main Gate';
             if (personnel.length === 0) {
               derivedLogins.push({
                 id: String(dep.id || `DEP-${dIdx + 1}`),
                 guardName: dep.supervisorName || dep.agencyName || `Guard Lead #${dIdx + 1}`,
                 staffId: `SEC-${100 + dIdx}`,
                 role: 'Site Security Lead',
-                postName: dep.propertyName || dep.gateName || 'Main Gate',
+                postName: propLabel,
                 loginTime: '06:00 AM',
                 sessionDuration: 'Active',
                 status: 'active',
@@ -198,7 +673,7 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
                 guardName: p.name || p.fullName || 'Security Officer',
                 staffId: p.code || `SEC-${100 + dIdx * 10 + pIdx}`,
                 role: p.role || 'Gate Marshal',
-                postName: `${dep.propertyName || 'Property'} (${dep.shift || 'Day Shift'})`,
+                postName: `${propLabel} (${dep.shift || 'Day Shift'})`,
                 loginTime: '06:00 AM',
                 sessionDuration: 'Live Shift',
                 status: 'active',
@@ -215,7 +690,7 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
                 name: p.name || p.fullName || 'Security Officer',
                 staffId: p.code || `SEC-${100 + dIdx * 10 + pIdx}`,
                 role: p.role || 'Gate Marshal',
-                assignedZone: dep.propertyName || 'Main Gate',
+                assignedZone: `${propLabel}${dep.blockName ? ' • ' + dep.blockName : ''}`,
                 phone: p.phone || '',
                 shift: dep.shift || 'Morning Shift',
                 radioChannel: `CH-0${(pIdx % 5) + 1}`,
@@ -226,62 +701,58 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
               });
             });
           });
-          setLoginRecords(derivedLogins);
-          if (derivedEmployees.length > 0) setEmployeeRecords(derivedEmployees);
         }
-
-        const mappedVehicles: VehicleRecord[] = [];
-        if (Array.isArray(vehicles)) {
-          (vehicles as any[]).forEach((v, idx) => {
-            mappedVehicles.push({
-              id: String(v.id || `VEH-${idx + 1}`),
-              plateNumber: v.vehicleNumber || v.plateNumber || 'N/A',
-              vehicleType: `${v.makeModel || v.vehicleType || 'Vehicle'} (${v.color || 'Std'})`,
-              category: 'Resident',
-              driverOrResident: v.ownerName || 'Resident',
-              unitOrDestination: `${v.propertyName || 'Property'} - ${v.flatNumber || ''}`,
-              entryGate: 'Gate 1 (Main)',
-              exitGate: '-',
-              entryTime: 'Registered',
-              exitTime: v.isActive ? 'Inside' : 'Exited',
-              durationInside: 'Active Sticker',
-              parkingSlot: v.parkingSlot || 'Assigned Bay',
-              status: v.isActive ? 'inside' : 'exited',
-              passNumber: v.stickerNumber || `RES-${idx + 1}`,
-              guardOnDuty: 'Command Sync',
-              phone: ''
-            });
-          });
-        }
-        if (Array.isArray(passes)) {
-          (passes as any[]).filter(p => p.visitor?.vehicleNumber).forEach((p, idx) => {
-            mappedVehicles.push({
-              id: String(p.publicId || p._id || `GPV-${idx}`),
-              plateNumber: p.visitor.vehicleNumber,
-              vehicleType: p.visitor.organization || 'Visitor Vehicle',
-              category: 'Visitor',
-              driverOrResident: p.visitor.name || 'Visitor',
-              unitOrDestination: `Flat ${p.flatNumber || 'Gate'}`,
-              entryGate: p.accessGate || 'Main Gate',
-              exitGate: '-',
-              entryTime: p.validFrom ? new Date(p.validFrom).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '-',
-              exitTime: p.status === 'ACTIVE' ? 'Inside' : p.status,
-              durationInside: p.status,
-              parkingSlot: 'Visitor Bay',
-              status: p.status === 'EXPIRED' ? 'overstay' : p.status === 'USED' ? 'exited' : 'inside',
-              passNumber: p.publicId || 'GP',
-              guardOnDuty: 'Gate Pass',
-              phone: p.visitor.phone || ''
-            });
-          });
-        }
-        if (mappedVehicles.length > 0) setVehicleRecords(mappedVehicles);
-      } catch {
-        // ignore fetch failures
+        setLoginRecords(derivedLogins);
+        setEmployeeRecords(derivedEmployees);
       }
-    })();
-    return () => { cancelled = true; };
+    } catch {
+      // ignore fetch failures
+    } finally {
+      setInitialLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadCounts();
   }, []);
+
+  useEffect(() => {
+    loadActivePageData(true, mobilePage === 'overview');
+  }, [mobilePage, currentPage, statusFilter, debouncedSearch, selectedDate, isDesktop]);
+
+  useEffect(() => {
+    if (mobilePage === 'profile') return;
+    const timer = setInterval(() => {
+      loadActivePageData(false, mobilePage === 'overview');
+    }, 10000);
+    return () => clearInterval(timer);
+  }, [mobilePage, currentPage, statusFilter, debouncedSearch, selectedDate, isDesktop]);
+
+  const handleSupervisorAllowPass = async (passId: string) => {
+    setActionBusyId(passId);
+    try {
+      await securityApi.checkInVisitor(passId, { gateId: 'Main Gate', remarks: 'Allowed by Security Supervisor' });
+      await loadActivePageData(false, true);
+      Alert.alert('Entry Permitted', `Pass ${passId} allowed inside successfully.`);
+    } catch (err: any) {
+      Alert.alert('Allow Failed', err?.message || 'Unable to allow entry for this pass.');
+    } finally {
+      setActionBusyId(null);
+    }
+  };
+
+  const handleSupervisorMarkOut = async (passId: string) => {
+    setActionBusyId(passId);
+    try {
+      await securityApi.checkOutVisitor(passId, { gateId: 'Main Gate', remarks: 'Checked out by Security Supervisor' });
+      await loadActivePageData(false, true);
+      Alert.alert('Checked Out', `Pass ${passId} marked outside/exited.`);
+    } catch (err: any) {
+      Alert.alert('Mark Out Failed', err?.message || 'Unable to record departure.');
+    } finally {
+      setActionBusyId(null);
+    }
+  };
 
   // Quick Action Alerts
   const handleCall = (name: string, phone: string) => {
@@ -295,6 +766,28 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
   const handleViewDetails = (title: string, details: string) => {
     Alert.alert(title, details);
   };
+
+  const filteredPasses = useMemo(() => {
+    return gatePassRecords.filter((item) => {
+      const q = searchQuery.toLowerCase();
+      const matchesSearch =
+        !q ||
+        item.id.toLowerCase().includes(q) ||
+        item.visitorName.toLowerCase().includes(q) ||
+        item.destination.toLowerCase().includes(q) ||
+        item.issuedByName.toLowerCase().includes(q) ||
+        item.issuedBySource.toLowerCase().includes(q) ||
+        item.vehicleNumber.toLowerCase().includes(q);
+      const matchesFilter =
+        statusFilter === 'all' ||
+        (statusFilter === 'open' && (item.status === 'pending' || item.status === 'active')) ||
+        (statusFilter === 'inside' && item.status === 'inside') ||
+        (statusFilter === 'exited' && item.status === 'exited') ||
+        (statusFilter === 'security' && (item.issuedBySource === 'Security Guard' || item.issuedBySource === 'Security Supervisor')) ||
+        (statusFilter === 'resident_rwa' && (item.issuedBySource === 'Resident' || item.issuedBySource === 'RWA' || item.issuedBySource === 'Agency / Tech'));
+      return matchesSearch && matchesFilter;
+    });
+  }, [gatePassRecords, searchQuery, statusFilter]);
 
   // Filtered Datasets
   const filteredLogins = useMemo(() => {
@@ -355,6 +848,20 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
     });
   }, [employeeRecords, searchQuery, statusFilter]);
 
+  const renderNoDataState = (IconComp: React.ComponentType<{ size?: number; color?: string }>) => (
+    <Card style={styles.emptyStateCard}>
+      <View style={styles.emptyIconCircle}>
+        <IconComp size={26} color={colors.electricBlue} />
+      </View>
+      <Text style={styles.emptyStateTitle}>No data available</Text>
+      <Text style={styles.emptyStateSub}>
+        {searchQuery.trim() || statusFilter !== 'all'
+          ? 'Try clearing search or changing the filter.'
+          : 'Records will appear here once created.'}
+      </Text>
+    </Card>
+  );
+
   // Status Styling Helpers
   const renderStatusBadge = (status: string, label?: string) => {
     let bg = colors.successBg;
@@ -382,6 +889,139 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
     );
   };
 
+  const totalVehiclesCombined = counts.registeredVehicles + counts.gateVehiclesTotal;
+  const totalVehiclesInside = counts.vehiclesInside + counts.gateVehiclesInside;
+  const totalVehiclesExited = counts.vehiclesExited + counts.gateVehiclesExited;
+
+  const pagedPasses = useMemo(() => gatePassRecords.slice(0, PAGE_SIZE), [gatePassRecords]);
+  const pagedVehicles = useMemo(
+    () => filteredVehicles.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE),
+    [filteredVehicles, currentPage]
+  );
+  const pagedLogins = useMemo(
+    () => filteredLogins.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE),
+    [filteredLogins, currentPage]
+  );
+  const pagedEmployees = useMemo(
+    () => filteredEmployees.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE),
+    [filteredEmployees, currentPage]
+  );
+
+  const activeTotalForPagination =
+    activeTab === 'passes'
+      ? passesPagination.total
+      : activeTab === 'vehicles'
+        ? filteredVehicles.length
+        : activeTab === 'logins'
+          ? filteredLogins.length
+          : filteredEmployees.length;
+
+  const activeTotalPages =
+    activeTab === 'passes'
+      ? passesPagination.totalPages
+      : Math.max(1, Math.ceil(activeTotalForPagination / PAGE_SIZE));
+
+  const sidebarNavItems: SecuritySidebarNavItem[] = [
+    {
+      key: 'overview',
+      label: 'Overview',
+      icon: LayoutDashboard,
+      active: mobilePage === 'overview',
+      onPress: () => {
+        setMobilePage('overview');
+        setSearchQuery('');
+        setStatusFilter('all');
+        setCurrentPage(1);
+      },
+    },
+    {
+      key: 'passes',
+      label: 'Visitors & Passes',
+      icon: Ticket,
+      active: mobilePage === 'passes',
+      badge: counts.totalPasses,
+      onPress: () => openSupervisorSection('passes', 'all'),
+    },
+    {
+      key: 'vehicles',
+      label: 'Vehicles',
+      icon: Car,
+      active: mobilePage === 'vehicles',
+      badge: totalVehiclesCombined,
+      onPress: () => openSupervisorSection('vehicles', 'all'),
+    },
+    {
+      key: 'employees',
+      label: 'Guards - On Duty',
+      icon: Users,
+      active: mobilePage === 'employees',
+      badge: counts.guardsOnDuty,
+      onPress: () => openSupervisorSection('employees', 'all'),
+    },
+    {
+      key: 'logins',
+      label: 'Active Guards',
+      icon: KeyRound,
+      active: mobilePage === 'logins',
+      badge: counts.activeGuards,
+      onPress: () => openSupervisorSection('logins', 'all'),
+    },
+    {
+      key: 'profile',
+      label: 'My Profile',
+      icon: User,
+      active: mobilePage === 'profile',
+      onPress: () => setMobilePage('profile'),
+    },
+  ];
+
+  const activeFilterOptions = useMemo(() => {
+    const base = [{ key: 'all', label: 'All' }];
+    if (activeTab === 'passes') {
+      return [
+        ...base,
+        { key: 'open', label: `Open / Pending (${counts.openPending})` },
+        { key: 'inside', label: `Inside (${counts.insideCount})` },
+        { key: 'exited', label: `Exited (${counts.exitedCount})` },
+        { key: 'security', label: `Security Guard (${counts.securityIssued})` },
+        { key: 'resident_rwa', label: `Resident / RWA (${counts.residentRwaIssued})` },
+      ];
+    }
+    if (activeTab === 'logins') {
+      return [
+        ...base,
+        { key: 'active', label: `Active Now (${counts.activeGuards})` },
+        { key: 'break', label: `On Break (0)` },
+      ];
+    }
+    if (activeTab === 'vehicles') {
+      return [
+        ...base,
+        { key: 'inside', label: `Inside (${totalVehiclesInside})` },
+        { key: 'overstay', label: `Overstay (${counts.gateVehiclesOverstay})` },
+        { key: 'exited', label: `Exited (${totalVehiclesExited})` },
+      ];
+    }
+    return [
+      ...base,
+      { key: 'on_duty', label: `On Duty (${counts.guardsOnDuty})` },
+      { key: 'patrolling', label: `Patrolling (0)` },
+      { key: 'break', label: `On Break (0)` },
+    ];
+  }, [activeTab, counts, totalVehiclesInside, totalVehiclesExited]);
+
+  const selectedFilterLabel =
+    activeFilterOptions.find((opt) => opt.key === statusFilter)?.label || 'All';
+
+  const activePageMeta =
+    mobilePage === 'passes'
+      ? { title: 'Visitors Gate Passes', sub: '', count: counts.totalPasses }
+      : mobilePage === 'vehicles'
+        ? { title: 'Vehicles List', sub: '', count: totalVehiclesCombined }
+        : mobilePage === 'employees'
+          ? { title: 'On Duty Guards', sub: '', count: counts.guardsOnDuty }
+          : { title: 'Active Guards', sub: '', count: counts.activeGuards };
+
   return (
     <SafeAreaView style={styles.container}>
       <LinearGradient
@@ -391,22 +1031,29 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
         style={StyleSheet.absoluteFill}
       />
 
-      {/* Floating Frosted Top Header */}
-      <View style={styles.topHeader}>
+      {/* Ambient Glassmorphism Refraction Orbs (Matched to Resident Portal) */}
+      <View style={styles.ambientOrbTopLeft} pointerEvents="none" />
+      <View style={styles.ambientOrbRight} pointerEvents="none" />
+      <View style={styles.ambientOrbBottom} pointerEvents="none" />
+
+      {/* Resident-style Floating Glass Sidebar on Laptop / Desktop */}
+      {isDesktop && (
+        <SecuritySidebar
+          width={sidebarWidth}
+          items={sidebarNavItems}
+          contextTitle="Supervisor Console"
+          contextSubtitle="Live Gate & Patrol Ops"
+          userName={String(storedUser?.name || storedUser?.fullName || 'Security Supervisor')}
+          userRoleLabel="SUPERVISOR"
+          onUserPress={() => setMobilePage('profile')}
+          onLogout={handleSupervisorLogout}
+        />
+      )}
+
+      <View style={[styles.mainShell, isDesktop && { paddingLeft: sidebarWidth + 16 }]}>
+      {/* Floating Frosted Glass Pill Header (Matched to Resident Portal) */}
+      <View style={[styles.topHeader, isDesktop && styles.topHeaderDesktop]}>
         <View style={styles.headerLeft}>
-          {navigation && (
-            <TouchableOpacity 
-              onPress={async () => {
-                await securityApi.logout();
-                if (navigation.reset) navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
-                else navigation.navigate('Login');
-              }}
-              style={styles.backBtn}
-              activeOpacity={0.7}
-            >
-              <ArrowLeft size={18} color={colors.primaryNavy} />
-            </TouchableOpacity>
-          )}
           <View style={styles.logoBadge}>
             <Image 
               source={require('../assets/logo.jpg')} 
@@ -415,51 +1062,50 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
             />
           </View>
           <View style={styles.headerTitleGroup}>
-            <View style={styles.brandTitleRow}>
-              <Text style={styles.brandTitle}>ZIVION</Text>
-              <View style={styles.supervisorPill}>
-                <Text style={styles.supervisorPillText}>SUPERVISOR</Text>
-              </View>
-            </View>
-            <Text style={styles.subDutyText} numberOfLines={1} ellipsizeMode="tail">
-              {isDesktop ? "Shift Command • Live Gate & Perimeter Surveillance" : "Live Gate & Patrol Command"}
-            </Text>
+            <Text style={styles.brandTitle} numberOfLines={1}>Bee Property</Text>
+            <Text style={styles.subDutyText} numberOfLines={1}>SECURITY PORTAL</Text>
           </View>
         </View>
 
         <View style={styles.headerRight}>
-          <View style={styles.livePulseBox}>
-            <View style={styles.pulseDot} />
-            <Text style={styles.livePulseText}>LIVE</Text>
-          </View>
-
-          {navigation && (
-            <TouchableOpacity 
-              onPress={() => navigation.navigate('GuardDashboard')}
-              style={styles.switchGateBtn}
-              activeOpacity={0.8}
-            >
-              <ShieldCheck size={14} color={colors.white} />
-              {isDesktop && <Text style={styles.switchGateBtnText}>Guard View</Text>}
-            </TouchableOpacity>
-          )}
-
-          {navigation && (
-            <TouchableOpacity 
-              onPress={async () => {
-                await securityApi.logout();
-                if (navigation.reset) navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
-                else navigation.navigate('Login');
-              }}
-              style={styles.exitBtn}
-              activeOpacity={0.7}
-            >
-              <LogOut size={15} color={colors.secondaryText} />
-            </TouchableOpacity>
-          )}
+          <TouchableOpacity
+            onPress={handleEnableSupPushAlerts}
+            style={[
+              styles.exitBtn,
+              pushPerm === 'granted' && { backgroundColor: 'rgba(16, 185, 129, 0.14)', borderColor: 'rgba(16, 185, 129, 0.45)' }
+            ]}
+            activeOpacity={0.8}
+            accessibilityLabel="Enable Push Notifications & Gate Ring"
+          >
+            <Bell size={16} color={pushPerm === 'granted' ? '#059669' : colors.electricBlue} />
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => setMobilePage(mobilePage === 'profile' ? 'overview' : 'profile')}
+            style={[
+              styles.exitBtn,
+              mobilePage === 'profile' && { backgroundColor: colors.electricBlue, borderColor: colors.electricBlue }
+            ]}
+            activeOpacity={0.8}
+            accessibilityLabel="My Profile"
+          >
+            <User size={16} color={mobilePage === 'profile' ? colors.white : colors.primaryNavy} />
+          </TouchableOpacity>
         </View>
       </View>
 
+      {mobilePage === 'profile' ? (
+        loadingProfile ? (
+          <ShimmerProfileCards isDesktop={isDesktop} />
+        ) : (
+        <SecurityProfileView
+          user={storedUser}
+          roleLabel="SECURITY SUPERVISOR"
+          isDesktop={isDesktop}
+          onProfileSaved={(updated) => setStoredUser(updated)}
+          onLogout={handleSupervisorLogout}
+        />
+        )
+      ) : (
       <ScrollView 
         contentContainerStyle={[
           styles.scrollContent,
@@ -486,265 +1132,268 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
             </TouchableOpacity>
             <View style={styles.mobileSubTitleWrap}>
               <Text style={styles.mobileSubTitle} numberOfLines={1}>
-                {mobilePage === 'logins' ? 'Guard Logins' : mobilePage === 'vehicles' ? 'Vehicles On-Site' : 'Security Staff'}
+                {mobilePage === 'passes'
+                  ? 'Visitors & Gate Passes'
+                  : mobilePage === 'logins'
+                    ? 'Active Guards'
+                    : mobilePage === 'vehicles'
+                      ? 'Vehicles Inside & Out'
+                      : 'Guards - On Duty'}
               </Text>
               <View style={[styles.countBadge, styles.activeCountBadge]}>
                 <Text style={[styles.countBadgeText, styles.activeCountBadgeText]}>
-                  {mobilePage === 'logins' ? loginRecords.length : mobilePage === 'vehicles' ? vehicleRecords.length : employeeRecords.length}
+                  {mobilePage === 'passes'
+                    ? counts.totalPasses
+                    : mobilePage === 'logins'
+                      ? counts.activeGuards
+                      : mobilePage === 'vehicles'
+                        ? totalVehiclesCombined
+                        : counts.guardsOnDuty}
                 </Text>
               </View>
+              {mobilePage === 'passes' && (
+                <TouchableOpacity
+                  style={styles.pageAddBtn}
+                  onPress={() => setEntryModalOpen(true)}
+                  activeOpacity={0.85}
+                >
+                  <Plus size={14} color="#FFFFFF" strokeWidth={2.5} />
+                  <Text style={styles.pageAddBtnText}>Add</Text>
+                </TouchableOpacity>
+              )}
+              {mobilePage === 'vehicles' && (
+                <TouchableOpacity
+                  style={[styles.pageAddBtn, { backgroundColor: '#059669' }]}
+                  onPress={() => setVehicleModalOpen(true)}
+                  activeOpacity={0.85}
+                >
+                  <Plus size={14} color="#FFFFFF" strokeWidth={2.5} />
+                  <Text style={styles.pageAddBtnText}>Vehicle</Text>
+                </TouchableOpacity>
+              )}
             </View>
           </View>
         )}
 
-        {/* Top KPI Metric Cards (Overview Page on Mobile, Always Visible on Desktop) */}
-        {(isDesktop || mobilePage === 'overview') && (
+        {/* Overview Page: Top Glass KPI Cards (Same Overview Page on Mobile & Laptop) */}
+        {mobilePage === 'overview' && (
+          initialLoading ? (
+            <ShimmerKpiGrid isDesktop={isDesktop} />
+          ) : (
           <View style={styles.metricsGrid}>
             <TouchableOpacity
-              activeOpacity={0.85}
-              onPress={() => openSupervisorSection('logins', 'all')}
+              activeOpacity={0.82}
+              onPress={() => openSupervisorSection('passes', 'all')}
               style={[styles.metricCardTouch, isDesktop ? styles.metricCardDesktop : styles.metricCardMobile, isSmallPhone && styles.metricCardSmall]}
             >
-              <Card style={styles.metricCardInner}>
+              <View style={[styles.glassKpiCard, styles.glassKpiCardBlue]}>
                 <View style={styles.metricCardHeader}>
-                  <View style={[styles.metricIconCircle, { backgroundColor: 'rgba(37, 99, 235, 0.12)' }]}>
-                    <KeyRound size={18} color={colors.electricBlue} />
+                  <View style={[styles.metricIconCircle, { backgroundColor: 'rgba(37, 99, 235, 0.14)' }]}>
+                    <Ticket size={18} color={colors.electricBlue} />
                   </View>
-                  <View style={styles.kpiTag}>
-                    <Text style={styles.kpiTagText}>LIVE SQL</Text>
+                  <View style={styles.glassNavPill}>
+                    <ChevronRight size={14} color={colors.electricBlue} />
                   </View>
                 </View>
-                <Text style={styles.metricValue}>{loginRecords.filter(l => l.status === 'active').length} / {loginRecords.length}</Text>
-                <Text style={styles.metricLabel}>Active Gate Logins</Text>
-                <Text style={styles.metricSub} numberOfLines={1}>Live deployment sessions</Text>
-              </Card>
+                <Text style={styles.glassKpiNumber}>{counts.totalPasses}</Text>
+                <Text style={styles.glassKpiTitle}>Visitors Count</Text>
+                <Text style={styles.glassKpiSub} numberOfLines={1}>
+                  Inside: {counts.insideCount} • Open: {counts.openPending}
+                </Text>
+              </View>
             </TouchableOpacity>
 
             <TouchableOpacity
-              activeOpacity={0.85}
+              activeOpacity={0.82}
               onPress={() => openSupervisorSection('vehicles', 'all')}
               style={[styles.metricCardTouch, isDesktop ? styles.metricCardDesktop : styles.metricCardMobile, isSmallPhone && styles.metricCardSmall]}
             >
-              <Card style={styles.metricCardInner}>
+              <View style={[styles.glassKpiCard, styles.glassKpiCardBlue]}>
                 <View style={styles.metricCardHeader}>
-                  <View style={[styles.metricIconCircle, { backgroundColor: 'rgba(16, 185, 129, 0.12)' }]}>
+                  <View style={[styles.metricIconCircle, { backgroundColor: 'rgba(16, 185, 129, 0.14)' }]}>
                     <Car size={18} color={colors.success} />
                   </View>
-                  <View style={[styles.kpiTag, { backgroundColor: colors.dangerBg }]}>
-                    <Text style={[styles.kpiTagText, { color: colors.danger }]}>{vehicleRecords.filter(v => v.status === 'overstay').length} OVERSTAY</Text>
+                  <View style={[styles.glassNavPill, { backgroundColor: 'rgba(16, 185, 129, 0.12)' }]}>
+                    <ChevronRight size={14} color={colors.success} />
                   </View>
                 </View>
-                <Text style={styles.metricValue}>{vehicleRecords.filter(v => v.status === 'inside').length} Inside</Text>
-                <Text style={styles.metricLabel}>Vehicles On-Site</Text>
-                <Text style={styles.metricSub} numberOfLines={1}>SQL + Gate Pass vehicles</Text>
-              </Card>
+                <Text style={styles.glassKpiNumber}>{totalVehiclesCombined}</Text>
+                <Text style={styles.glassKpiTitle}>Vehicle Count</Text>
+                <Text style={styles.glassKpiSub} numberOfLines={1}>
+                  Inside: {totalVehiclesInside} • Out: {totalVehiclesExited}
+                </Text>
+              </View>
             </TouchableOpacity>
 
             <TouchableOpacity
-              activeOpacity={0.85}
-              onPress={() => openSupervisorSection('employees', 'all')}
+              activeOpacity={0.82}
+              onPress={() => openSupervisorSection('employees', 'on_duty')}
               style={[styles.metricCardTouch, isDesktop ? styles.metricCardDesktop : styles.metricCardMobile, isSmallPhone && styles.metricCardSmall]}
             >
-              <Card style={styles.metricCardInner}>
+              <View style={[styles.glassKpiCard, styles.glassKpiCardBlue]}>
                 <View style={styles.metricCardHeader}>
-                  <View style={[styles.metricIconCircle, { backgroundColor: 'rgba(56, 164, 247, 0.15)' }]}>
-                    <Users size={18} color={colors.primaryNavy} />
+                  <View style={[styles.metricIconCircle, { backgroundColor: 'rgba(217, 119, 6, 0.14)' }]}>
+                    <Users size={18} color={colors.warning} />
                   </View>
-                  <View style={styles.kpiTag}>
-                    <Text style={styles.kpiTagText}>{employeeRecords.filter(e => e.status === 'on_duty').length} ON DUTY</Text>
+                  <View style={[styles.glassNavPill, { backgroundColor: 'rgba(217, 119, 6, 0.12)' }]}>
+                    <ChevronRight size={14} color={colors.warning} />
                   </View>
                 </View>
-                <Text style={styles.metricValue}>{employeeRecords.length} Staff</Text>
-                <Text style={styles.metricLabel}>Security Personnel</Text>
-                <Text style={styles.metricSub} numberOfLines={1}>SQL deployment roster</Text>
-              </Card>
+                <Text style={styles.glassKpiNumber}>
+                  {counts.guardsOnDuty}
+                </Text>
+                <Text style={styles.glassKpiTitle}>Guards - On Duty</Text>
+                <Text style={styles.glassKpiSub} numberOfLines={1}>
+                  Total Roster: {counts.guardsOnDuty} Staff
+                </Text>
+              </View>
             </TouchableOpacity>
 
             <TouchableOpacity
-              activeOpacity={0.85}
-              onPress={() => openSupervisorSection('vehicles', 'overstay')}
+              activeOpacity={0.82}
+              onPress={() => openSupervisorSection('logins', 'active')}
               style={[styles.metricCardTouch, isDesktop ? styles.metricCardDesktop : styles.metricCardMobile, isSmallPhone && styles.metricCardSmall]}
             >
-              <Card style={styles.metricCardInner}>
+              <View style={[styles.glassKpiCard, styles.glassKpiCardBlue]}>
                 <View style={styles.metricCardHeader}>
-                  <View style={[styles.metricIconCircle, { backgroundColor: 'rgba(217, 119, 6, 0.12)' }]}>
-                    <Activity size={18} color={colors.warning} />
+                  <View style={[styles.metricIconCircle, { backgroundColor: 'rgba(14, 165, 233, 0.14)' }]}>
+                    <KeyRound size={18} color="#0284C7" />
                   </View>
-                  <View style={styles.kpiTag}>
-                    <Text style={styles.kpiTagText}>
-                      {vehicleRecords.filter(v => v.status === 'overstay').length > 0 ? 'ALERT' : 'STABLE'}
-                    </Text>
+                  <View style={[styles.glassNavPill, { backgroundColor: 'rgba(14, 165, 233, 0.12)' }]}>
+                    <ChevronRight size={14} color="#0284C7" />
                   </View>
                 </View>
-                <Text style={styles.metricValue}>{vehicleRecords.filter(v => v.status === 'overstay').length} Critical</Text>
-                <Text style={styles.metricLabel}>Security Alerts</Text>
-                <Text style={styles.metricSub} numberOfLines={1}>All perimeters audited</Text>
-              </Card>
-            </TouchableOpacity>
-          </View>
-        )}
-
-        {/* Mobile Overview Page: Clean Operations Directory Cards (Separate Pages Navigation) */}
-        {!isDesktop && mobilePage === 'overview' && (
-          <View style={styles.mobileDirectoryList}>
-            <Text style={styles.mobileSectionHeading}>COMMAND TABLES &amp; REGISTERS</Text>
-
-            <TouchableOpacity
-              activeOpacity={0.85}
-              onPress={() => openSupervisorSection('logins', 'all')}
-              style={styles.mobileDirectoryCard}
-            >
-              <View style={[styles.mobileDirIcon, { backgroundColor: 'rgba(37, 99, 235, 0.12)' }]}>
-                <KeyRound size={20} color={colors.electricBlue} />
-              </View>
-              <View style={styles.mobileDirText}>
-                <Text style={styles.mobileDirTitle}>Guard Logins &amp; Gate Terminals</Text>
-                <Text style={styles.mobileDirSub}>
-                  {loginRecords.filter(l => l.status === 'active').length} active sessions • Open table &amp; cards view
+                <Text style={styles.glassKpiNumber}>{counts.activeGuards}</Text>
+                <Text style={styles.glassKpiTitle}>Active Guards</Text>
+                <Text style={styles.glassKpiSub} numberOfLines={1}>
+                  Online Gate Terminals: {counts.activeGuards}
                 </Text>
-              </View>
-              <View style={styles.mobileDirRight}>
-                <View style={styles.mobileDirBadge}>
-                  <Text style={styles.mobileDirBadgeText}>{loginRecords.length}</Text>
-                </View>
-                <ChevronRight size={18} color={colors.secondaryText} />
-              </View>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              activeOpacity={0.85}
-              onPress={() => openSupervisorSection('vehicles', 'all')}
-              style={styles.mobileDirectoryCard}
-            >
-              <View style={[styles.mobileDirIcon, { backgroundColor: 'rgba(16, 185, 129, 0.12)' }]}>
-                <Car size={20} color={colors.success} />
-              </View>
-              <View style={styles.mobileDirText}>
-                <Text style={styles.mobileDirTitle}>Vehicles On-Site Register</Text>
-                <Text style={styles.mobileDirSub}>
-                  {vehicleRecords.filter(v => v.status === 'inside').length} inside • {vehicleRecords.filter(v => v.status === 'overstay').length} overstay
-                </Text>
-              </View>
-              <View style={styles.mobileDirRight}>
-                <View style={styles.mobileDirBadge}>
-                  <Text style={styles.mobileDirBadgeText}>{vehicleRecords.length}</Text>
-                </View>
-                <ChevronRight size={18} color={colors.secondaryText} />
-              </View>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              activeOpacity={0.85}
-              onPress={() => openSupervisorSection('employees', 'all')}
-              style={styles.mobileDirectoryCard}
-            >
-              <View style={[styles.mobileDirIcon, { backgroundColor: 'rgba(56, 164, 247, 0.15)' }]}>
-                <Users size={20} color={colors.primaryNavy} />
-              </View>
-              <View style={styles.mobileDirText}>
-                <Text style={styles.mobileDirTitle}>Security Employees &amp; Duty Roster</Text>
-                <Text style={styles.mobileDirSub}>
-                  {employeeRecords.filter(e => e.status === 'on_duty').length} on duty • Call &amp; radio intercom
-                </Text>
-              </View>
-              <View style={styles.mobileDirRight}>
-                <View style={styles.mobileDirBadge}>
-                  <Text style={styles.mobileDirBadgeText}>{employeeRecords.length}</Text>
-                </View>
-                <ChevronRight size={18} color={colors.secondaryText} />
               </View>
             </TouchableOpacity>
           </View>
+          )
         )}
 
-        {/* Desktop Unified Dock OR Mobile Sub-Page Controls + Table/Cards */}
-        {(isDesktop || mobilePage !== 'overview') && (
+        {/* Laptop Overview Summary Section: Recent Gate Passes */}
+        {isDesktop && mobilePage === 'overview' && (
+          initialLoading ? (
+            <ShimmerTableOrCards isDesktop={true} rows={3} />
+          ) : (
+          <View style={styles.desktopOverviewLower}>
+            <Card style={styles.desktopRecentCard}>
+              <View style={styles.desktopRecentHeader}>
+                <View>
+                  <Text style={styles.desktopRecentTitle}>Recent Gate Passes</Text>
+                  
+                </View>
+                <TouchableOpacity
+                  style={styles.viewAllPillBtn}
+                  onPress={() => openSupervisorSection('passes', 'all')}
+                  activeOpacity={0.82}
+                >
+                  <Text style={styles.viewAllPillText}>View All ({counts.totalPasses})</Text>
+                  <ChevronRight size={14} color={colors.electricBlue} />
+                </TouchableOpacity>
+              </View>
+
+              {gatePassRecords.length === 0 ? (
+                <Text style={styles.emptyPreviewText}>No data available</Text>
+              ) : (
+                <View style={styles.previewList}>
+                  {gatePassRecords.slice(0, 5).map((gp) => {
+                    const badgeKind =
+                      gp.status === 'inside'
+                        ? 'active'
+                        : gp.status === 'exited'
+                          ? 'exited'
+                          : gp.status === 'rejected' || gp.status === 'expired'
+                            ? 'danger'
+                            : 'warning';
+                    const canAllow = gp.status === 'active' || gp.status === 'pending';
+                    const canMarkOut = gp.status === 'inside';
+                    return (
+                      <View key={gp.id} style={styles.previewRow}>
+                        <View style={styles.previewRowLeft}>
+                          <View style={styles.previewIconBox}>
+                            <Ticket size={15} color={colors.electricBlue} />
+                          </View>
+                          <View style={{ flex: 1, minWidth: 0 }}>
+                            <Text style={styles.previewName} numberOfLines={1}>
+                              {gp.visitorName} • {gp.passType}
+                            </Text>
+                            <Text style={styles.previewMeta} numberOfLines={1}>
+                              {gp.destination} • Issued by {gp.issuedBySource}: {gp.issuedByName}
+                            </Text>
+                          </View>
+                        </View>
+                        <View style={styles.previewRowRight}>
+                          {renderStatusBadge(badgeKind, gp.statusLabel)}
+                          {canAllow && (
+                            <TouchableOpacity
+                              style={[styles.tbIconBtn, { backgroundColor: '#059669', borderColor: '#059669', width: 'auto', paddingHorizontal: 10 }]}
+                              disabled={actionBusyId === gp.id}
+                              onPress={() => handleSupervisorAllowPass(gp.id)}
+                            >
+                              <Text style={{ fontSize: 11, fontWeight: '800', color: '#FFFFFF' }}>Allow</Text>
+                            </TouchableOpacity>
+                          )}
+                          {canMarkOut && (
+                            <TouchableOpacity
+                              style={[styles.tbIconBtn, { backgroundColor: '#DC2626', borderColor: '#DC2626', width: 'auto', paddingHorizontal: 10 }]}
+                              disabled={actionBusyId === gp.id}
+                              onPress={() => handleSupervisorMarkOut(gp.id)}
+                            >
+                              <Text style={{ fontSize: 11, fontWeight: '800', color: '#FFFFFF' }}>Mark Out</Text>
+                            </TouchableOpacity>
+                          )}
+                        </View>
+                      </View>
+                    );
+                  })}
+                </View>
+              )}
+            </Card>
+          </View>
+          )
+        )}
+
+        {/* Dedicated Sidebar Page Content (Desktop Table Console OR Mobile Cards Page) */}
+        {mobilePage !== 'overview' && (
           <>
-        {/* Floating Dock Control Bar */}
-        <View style={[styles.controlDock, !isDesktop && styles.controlDockMobile]}>
-          {/* Entity Tabs visible on Desktop/Tablet (on Mobile, user switches via sub-page / bottom bar cleanly without clipping) */}
-          {isDesktop && (
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.entityTabsScrollContent}
-            style={styles.entityTabsScroll}
-          >
-            <TouchableOpacity
-              style={[styles.entityTab, activeTab === 'logins' && styles.activeEntityTab]}
-              onPress={() => { setActiveTab('logins'); setStatusFilter('all'); }}
-              activeOpacity={0.8}
-            >
-              <KeyRound size={15} color={activeTab === 'logins' ? colors.electricBlue : colors.secondaryText} />
-              <Text style={[styles.entityTabText, activeTab === 'logins' && styles.activeEntityTabText]}>
-                Guard Logins
-              </Text>
-              <View style={[styles.countBadge, activeTab === 'logins' && styles.activeCountBadge]}>
-                <Text style={[styles.countBadgeText, activeTab === 'logins' && styles.activeCountBadgeText]}>
-                  {loginRecords.length}
-                </Text>
+        {/* Resident-style Frosted Page Header on Laptop */}
+        {isDesktop && (
+          <View style={styles.desktopPageHeader}>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <View style={styles.desktopPageTitleRow}>
+                <Text style={styles.desktopPageTitle}>{activePageMeta.title}</Text>
+                <View style={[styles.countBadge, styles.activeCountBadge]}>
+                  <Text style={[styles.countBadgeText, styles.activeCountBadgeText]}>{activePageMeta.count}</Text>
+                </View>
               </View>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[styles.entityTab, activeTab === 'vehicles' && styles.activeEntityTab]}
-              onPress={() => { setActiveTab('vehicles'); setStatusFilter('all'); }}
-              activeOpacity={0.8}
-            >
-              <Car size={15} color={activeTab === 'vehicles' ? colors.electricBlue : colors.secondaryText} />
-              <Text style={[styles.entityTabText, activeTab === 'vehicles' && styles.activeEntityTabText]}>
-                Vehicles
-              </Text>
-              <View style={[styles.countBadge, activeTab === 'vehicles' && styles.activeCountBadge]}>
-                <Text style={[styles.countBadgeText, activeTab === 'vehicles' && styles.activeCountBadgeText]}>
-                  {vehicleRecords.length}
-                </Text>
-              </View>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[styles.entityTab, activeTab === 'employees' && styles.activeEntityTab]}
-              onPress={() => { setActiveTab('employees'); setStatusFilter('all'); }}
-              activeOpacity={0.8}
-            >
-              <Users size={15} color={activeTab === 'employees' ? colors.electricBlue : colors.secondaryText} />
-              <Text style={[styles.entityTabText, activeTab === 'employees' && styles.activeEntityTabText]}>
-                Employees
-              </Text>
-              <View style={[styles.countBadge, activeTab === 'employees' && styles.activeCountBadge]}>
-                <Text style={[styles.countBadgeText, activeTab === 'employees' && styles.activeCountBadgeText]}>
-                  {employeeRecords.length}
-                </Text>
-              </View>
-            </TouchableOpacity>
-          </ScrollView>
-          )}
-
-          {/* View Mode Switcher: Cards View vs Table View */}
-          <View style={[styles.viewModeContainer, !isDesktop && styles.viewModeContainerMobile]}>
-            <TouchableOpacity
-              style={[styles.viewModeBtn, !isDesktop && styles.viewModeBtnMobile, viewMode === 'cards' && styles.activeViewModeBtn]}
-              onPress={() => setViewMode('cards')}
-              activeOpacity={0.8}
-            >
-              <LayoutGrid size={15} color={viewMode === 'cards' ? colors.white : colors.secondaryText} />
-              <Text style={[styles.viewModeBtnText, viewMode === 'cards' && styles.activeViewModeBtnText]}>
-                Cards View
-              </Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[styles.viewModeBtn, !isDesktop && styles.viewModeBtnMobile, viewMode === 'table' && styles.activeViewModeBtn]}
-              onPress={() => setViewMode('table')}
-              activeOpacity={0.8}
-            >
-              <TableIcon size={15} color={viewMode === 'table' ? colors.white : colors.secondaryText} />
-              <Text style={[styles.viewModeBtnText, viewMode === 'table' && styles.activeViewModeBtnText]}>
-                Table View
-              </Text>
-            </TouchableOpacity>
+              <Text style={styles.desktopPageSub}>{activePageMeta.sub}</Text>
+            </View>
+            {mobilePage === 'passes' && (
+              <TouchableOpacity
+                style={styles.desktopPageAddBtn}
+                onPress={() => setEntryModalOpen(true)}
+                activeOpacity={0.85}
+              >
+                <Plus size={16} color="#FFFFFF" strokeWidth={2.5} />
+                <Text style={styles.desktopPageAddBtnText}>Add Visitor / Delivery</Text>
+              </TouchableOpacity>
+            )}
+            {mobilePage === 'vehicles' && (
+              <TouchableOpacity
+                style={[styles.desktopPageAddBtn, { backgroundColor: '#059669' }]}
+                onPress={() => setVehicleModalOpen(true)}
+                activeOpacity={0.85}
+              >
+                <Plus size={16} color="#FFFFFF" strokeWidth={2.5} />
+                <Text style={styles.desktopPageAddBtnText}>Add Vehicle</Text>
+              </TouchableOpacity>
+            )}
           </View>
-        </View>
+        )}
 
         {/* Search & Filter Toolbar */}
         <View style={[styles.toolbarRow, !isDesktop && styles.toolbarRowMobile]}>
@@ -753,8 +1402,9 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
             <TextInput
               style={styles.searchInput}
               placeholder={
+                activeTab === 'passes' ? "Search visitor, pass ID, flat, vehicle or issuer (guard/resident/RWA)..." :
                 activeTab === 'logins' ? "Search officer, staff ID, post or device..." :
-                activeTab === 'vehicles' ? "Search license plate, driver, unit or pass..." :
+                activeTab === 'vehicles' ? "Search license plate, driver, unit, pass or issuer..." :
                 "Search employee name, staff ID, role, zone..."
               }
               placeholderTextColor="rgba(0,0,0,0.4)"
@@ -768,112 +1418,332 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
             )}
           </View>
 
-          {/* Quick Filter Pills */}
-          <ScrollView 
-            horizontal 
-            showsHorizontalScrollIndicator={false} 
-            contentContainerStyle={styles.filterPillsContainer}
-          >
+          {/* Single Filter Dropdown Across All Pages */}
+          <View style={[styles.filterDropdownWrap, !isDesktop && styles.filterDropdownWrapMobile]}>
             <TouchableOpacity
-              style={[styles.filterPill, statusFilter === 'all' && styles.activeFilterPill]}
-              onPress={() => setStatusFilter('all')}
+              style={styles.filterDropdownBtn}
+              onPress={() => setFilterDropdownOpen((prev) => !prev)}
+              activeOpacity={0.82}
             >
-              <Text style={[styles.filterPillText, statusFilter === 'all' && styles.activeFilterPillText]}>
-                All
+              <Filter size={15} color={colors.electricBlue} />
+              <Text style={styles.filterDropdownBtnText} numberOfLines={1}>
+                Filter: {selectedFilterLabel}
               </Text>
+              <ChevronDown size={16} color={colors.secondaryText} />
             </TouchableOpacity>
 
-            {activeTab === 'logins' && (
-              <>
-                <TouchableOpacity
-                  style={[styles.filterPill, statusFilter === 'active' && styles.activeFilterPill]}
-                  onPress={() => setStatusFilter('active')}
-                >
-                  <Text style={[styles.filterPillText, statusFilter === 'active' && styles.activeFilterPillText]}>
-                    Active Now ({loginRecords.filter(l => l.status === 'active').length})
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[styles.filterPill, statusFilter === 'break' && styles.activeFilterPill]}
-                  onPress={() => setStatusFilter('break')}
-                >
-                  <Text style={[styles.filterPillText, statusFilter === 'break' && styles.activeFilterPillText]}>
-                    On Break ({loginRecords.filter(l => l.status === 'break').length})
-                  </Text>
-                </TouchableOpacity>
-              </>
+            {filterDropdownOpen && (
+              <View style={[styles.filterDropdownMenu, !isDesktop && styles.filterDropdownMenuMobile]}>
+                {activeFilterOptions.map((opt) => {
+                  const selected = opt.key === statusFilter;
+                  return (
+                    <TouchableOpacity
+                      key={opt.key}
+                      style={[styles.filterDropdownItem, selected && styles.filterDropdownItemActive]}
+                      onPress={() => {
+                        setStatusFilter(opt.key);
+                        setFilterDropdownOpen(false);
+                      }}
+                      activeOpacity={0.8}
+                    >
+                      <Text
+                        style={[
+                          styles.filterDropdownItemText,
+                          selected && styles.filterDropdownItemTextActive,
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {opt.label}
+                      </Text>
+                      {selected && <Check size={14} color={colors.electricBlue} strokeWidth={2.5} />}
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
             )}
+          </View>
 
-            {activeTab === 'vehicles' && (
-              <>
-                <TouchableOpacity
-                  style={[styles.filterPill, statusFilter === 'inside' && styles.activeFilterPill]}
-                  onPress={() => setStatusFilter('inside')}
+          {/* Date-Wise Filter for Supervisor Passes & Vehicles */}
+          {(activeTab === 'passes' || activeTab === 'vehicles') && (
+            <View style={[styles.dateFilterBar, !isDesktop && styles.dateFilterBarMobile]}>
+              <TouchableOpacity
+                style={[styles.dateChipBtn, selectedDate === '' && styles.dateChipBtnActive]}
+                onPress={() => setSelectedDate('')}
+                activeOpacity={0.8}
+              >
+                <Text style={[styles.dateChipText, selectedDate === '' && styles.dateChipTextActive]}>
+                  All Dates
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[
+                  styles.dateChipBtn,
+                  selectedDate === getLocalYmd(new Date()) && styles.dateChipBtnActive,
+                ]}
+                onPress={() => setSelectedDate(getLocalYmd(new Date()))}
+                activeOpacity={0.8}
+              >
+                <Text
+                  style={[
+                    styles.dateChipText,
+                    selectedDate === getLocalYmd(new Date()) && styles.dateChipTextActive,
+                  ]}
                 >
-                  <Text style={[styles.filterPillText, statusFilter === 'inside' && styles.activeFilterPillText]}>
-                    Inside ({vehicleRecords.filter(v => v.status === 'inside').length})
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[styles.filterPill, statusFilter === 'overstay' && styles.activeFilterPill]}
-                  onPress={() => setStatusFilter('overstay')}
-                >
-                  <Text style={[styles.filterPillText, statusFilter === 'overstay' && styles.activeFilterPillText]}>
-                    Overstay ({vehicleRecords.filter(v => v.status === 'overstay').length})
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[styles.filterPill, statusFilter === 'exited' && styles.activeFilterPill]}
-                  onPress={() => setStatusFilter('exited')}
-                >
-                  <Text style={[styles.filterPillText, statusFilter === 'exited' && styles.activeFilterPillText]}>
-                    Exited ({vehicleRecords.filter(v => v.status === 'exited').length})
-                  </Text>
-                </TouchableOpacity>
-              </>
-            )}
-
-            {activeTab === 'employees' && (
-              <>
-                <TouchableOpacity
-                  style={[styles.filterPill, statusFilter === 'on_duty' && styles.activeFilterPill]}
-                  onPress={() => setStatusFilter('on_duty')}
-                >
-                  <Text style={[styles.filterPillText, statusFilter === 'on_duty' && styles.activeFilterPillText]}>
-                    On Duty ({employeeRecords.filter(e => e.status === 'on_duty').length})
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[styles.filterPill, statusFilter === 'patrolling' && styles.activeFilterPill]}
-                  onPress={() => setStatusFilter('patrolling')}
-                >
-                  <Text style={[styles.filterPillText, statusFilter === 'patrolling' && styles.activeFilterPillText]}>
-                    Patrolling ({employeeRecords.filter(e => e.status === 'patrolling').length})
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[styles.filterPill, statusFilter === 'break' && styles.activeFilterPill]}
-                  onPress={() => setStatusFilter('break')}
-                >
-                  <Text style={[styles.filterPillText, statusFilter === 'break' && styles.activeFilterPillText]}>
-                    On Break ({employeeRecords.filter(e => e.status === 'break').length})
-                  </Text>
-                </TouchableOpacity>
-              </>
-            )}
-          </ScrollView>
+                  Today
+                </Text>
+              </TouchableOpacity>
+              {Platform.OS === 'web' && (
+                <View style={styles.webDateInputWrap}>
+                  <Calendar size={14} color={colors.electricBlue} />
+                  {React.createElement('input', {
+                    type: 'date',
+                    value: selectedDate,
+                    onChange: (e: any) => setSelectedDate(e?.target?.value || ''),
+                    style: {
+                      border: 'none',
+                      backgroundColor: 'transparent',
+                      color: '#0F172A',
+                      fontSize: '12px',
+                      fontWeight: '700',
+                      outline: 'none',
+                      fontFamily: 'inherit',
+                      cursor: 'pointer',
+                    },
+                  })}
+                </View>
+              )}
+            </View>
+          )}
         </View>
 
         {/* MAIN CONTENT AREA */}
+        {initialLoading ? (
+          <ShimmerTableOrCards isDesktop={isDesktop} rows={5} />
+        ) : (
+        <>
         
+        {/* =============================================================== */}
+        {/* 0. ALL GATE PASSES TAB (GUARD / RESIDENT / RWA / ALLOW ENTRY) */}
+        {/* =============================================================== */}
+        {activeTab === 'passes' && (
+          pagedPasses.length === 0 ? (
+            renderNoDataState(Ticket)
+          ) : !isDesktop ? (
+            <View style={[styles.cardsGrid, isDesktop && styles.cardsGridDesktop]}>
+              {pagedPasses.map((gp, idx) => {
+                const badgeKind =
+                  gp.status === 'inside'
+                    ? 'active'
+                    : gp.status === 'exited'
+                      ? 'exited'
+                      : gp.status === 'rejected' || gp.status === 'expired'
+                        ? 'danger'
+                        : 'warning';
+                const canAllow = gp.status === 'active' || gp.status === 'pending';
+                const canMarkOut = gp.status === 'inside';
+                const showDateHeader = idx === 0 || pagedPasses[idx - 1].dateKey !== gp.dateKey;
+                return (
+                  <React.Fragment key={gp.id}>
+                    {showDateHeader && (
+                      <View style={styles.dateGroupHeadingCard}>
+                        <Calendar size={13} color={colors.electricBlue} />
+                        <Text style={styles.dateGroupHeadingText}>{gp.dateLabel}</Text>
+                      </View>
+                    )}
+                    <View
+                      style={[
+                        styles.cardColumn,
+                        isWide ? styles.cardColWide : isDesktop ? styles.cardColDesktop : styles.cardColMobile
+                      ]}
+                    >
+                    <Card style={styles.dataCard}>
+                      <View style={styles.cardHeaderRow}>
+                        <View style={styles.cardAvatarBox}>
+                          <Ticket size={18} color={colors.electricBlue} />
+                        </View>
+                        <View style={styles.cardHeaderInfo}>
+                          <Text style={styles.cardMainTitle} numberOfLines={1}>{gp.visitorName}</Text>
+                          <Text style={styles.cardMonoBadge} numberOfLines={1}>{gp.id} • {gp.passType}</Text>
+                        </View>
+                        <View style={styles.badgeWrapper}>
+                          {renderStatusBadge(badgeKind, gp.statusLabel)}
+                        </View>
+                      </View>
+
+                      <View style={styles.detailHighlightRow}>
+                        <MapPin size={14} color={colors.primaryNavy} />
+                        <Text style={styles.detailHighlightText}>{gp.destination}</Text>
+                        {gp.vehicleNumber ? <Text style={styles.detailHighlightSub}>• {gp.vehicleNumber}</Text> : null}
+                      </View>
+
+                      <View style={styles.microGrid}>
+                        <View style={styles.microCell}>
+                          <Text style={styles.microLabel}>ISSUED BY ({gp.issuedBySource.toUpperCase()})</Text>
+                          <Text style={[styles.microValue, { color: colors.electricBlue }]} numberOfLines={1}>
+                            {gp.issuedByName}
+                          </Text>
+                          <Text style={styles.microSubText}>At {gp.createdAtText}</Text>
+                        </View>
+
+                        <View style={styles.microCell}>
+                          <Text style={styles.microLabel}>ALLOWED / ENTRY BY</Text>
+                          <Text style={styles.microValue} numberOfLines={1}>{gp.allowedByName}</Text>
+                          <Text style={styles.microMonoValue}>In: {gp.entryTime}</Text>
+                        </View>
+
+                        <View style={styles.microCell}>
+                          <Text style={styles.microLabel}>PURPOSE / GATE</Text>
+                          <Text style={styles.microValue} numberOfLines={1}>{gp.purpose}</Text>
+                          <Text style={styles.microSubText}>{gp.gate}</Text>
+                        </View>
+
+                        <View style={styles.microCell}>
+                          <Text style={styles.microLabel}>EXIT STATUS</Text>
+                          <Text style={styles.microValue} numberOfLines={1}>{gp.exitTime}</Text>
+                          <Text style={styles.microSubText}>Out by: {gp.exitedByName}</Text>
+                        </View>
+                      </View>
+
+                      <View style={styles.cardActionsRow}>
+                        {canAllow && (
+                          <TouchableOpacity
+                            style={[styles.actionAlertBtn, { backgroundColor: '#059669' }]}
+                            disabled={actionBusyId === gp.id}
+                            onPress={() => handleSupervisorAllowPass(gp.id)}
+                          >
+                            <CheckCircle2 size={14} color={colors.white} />
+                            <Text style={styles.actionAlertBtnText}>
+                              {actionBusyId === gp.id ? 'Allowing...' : 'Allow Entry'}
+                            </Text>
+                          </TouchableOpacity>
+                        )}
+                        {canMarkOut && (
+                          <TouchableOpacity
+                            style={[styles.actionAlertBtn, { backgroundColor: '#DC2626' }]}
+                            disabled={actionBusyId === gp.id}
+                            onPress={() => handleSupervisorMarkOut(gp.id)}
+                          >
+                            <LogOut size={14} color={colors.white} />
+                            <Text style={styles.actionAlertBtnText}>
+                              {actionBusyId === gp.id ? 'Updating...' : 'Mark Out'}
+                            </Text>
+                          </TouchableOpacity>
+                        )}
+                        {gp.visitorPhone ? (
+                          <TouchableOpacity
+                            style={styles.actionCallBtn}
+                            onPress={() => handleCall(gp.visitorName, gp.visitorPhone)}
+                          >
+                            <Phone size={14} color={colors.primaryNavy} />
+                            <Text style={styles.actionCallBtnText}>Call</Text>
+                          </TouchableOpacity>
+                        ) : null}
+                      </View>
+                    </Card>
+                  </View>
+                  </React.Fragment>
+                );
+              })}
+            </View>
+          ) : (
+            <Card noPadding style={styles.tableCardContainer}>
+              <View style={styles.tableWrapper}>
+                <View style={styles.tableHeaderRow}>
+                  <Text style={[styles.thCell, { flex: 1.05, flexBasis: 0, minWidth: 0, paddingRight: 8 }]}>PASS ID / TYPE</Text>
+                  <Text style={[styles.thCell, { flex: 1.15, flexBasis: 0, minWidth: 0, paddingRight: 8 }]}>VISITOR &amp; VEHICLE</Text>
+                  <Text style={[styles.thCell, { flex: 1.3, flexBasis: 0, minWidth: 0, paddingRight: 8 }]}>DESTINATION</Text>
+                  <Text style={[styles.thCell, { flex: 1.25, flexBasis: 0, minWidth: 0, paddingRight: 8 }]}>ISSUED BY</Text>
+                  <Text style={[styles.thCell, { flex: 1.25, flexBasis: 0, minWidth: 0, paddingRight: 8 }]}>ALLOWED BY / ENTRY</Text>
+                  <Text style={[styles.thCell, { width: 108, flexShrink: 0, paddingRight: 8 }]}>STATUS</Text>
+                  <Text style={[styles.thCell, { width: 82, flexShrink: 0, textAlign: 'right' }]}>ACTION</Text>
+                </View>
+                {pagedPasses.map((gp, idx) => {
+                  const badgeKind =
+                    gp.status === 'inside'
+                      ? 'active'
+                      : gp.status === 'exited'
+                        ? 'exited'
+                        : gp.status === 'rejected' || gp.status === 'expired'
+                          ? 'danger'
+                          : 'warning';
+                  const canAllow = gp.status === 'active' || gp.status === 'pending';
+                  const canMarkOut = gp.status === 'inside';
+                  const showDateHeader = idx === 0 || pagedPasses[idx - 1].dateKey !== gp.dateKey;
+                  return (
+                    <React.Fragment key={gp.id}>
+                      {showDateHeader && (
+                        <View style={styles.tableDateGroupRow}>
+                          <Calendar size={13} color={colors.electricBlue} />
+                          <Text style={styles.tableDateGroupText}>{gp.dateLabel}</Text>
+                        </View>
+                      )}
+                      <View style={[styles.tableRow, idx % 2 === 1 && styles.tableRowAlt]}>
+                      <View style={[styles.tbCell, { flex: 1.05, flexBasis: 0, minWidth: 0, overflow: 'hidden', paddingRight: 8 }]}>
+                        <Text style={styles.tbPlateMono} numberOfLines={1}>{gp.id}</Text>
+                        <Text style={styles.tbSubMono} numberOfLines={1}>{gp.passType}</Text>
+                      </View>
+                      <View style={[styles.tbCell, { flex: 1.15, flexBasis: 0, minWidth: 0, overflow: 'hidden', paddingRight: 8 }]}>
+                        <Text style={styles.tbMainText} numberOfLines={1}>{gp.visitorName}</Text>
+                        <Text style={styles.tbSubText} numberOfLines={1}>
+                          {gp.vehicleNumber ? `Veh: ${gp.vehicleNumber}` : gp.purpose}
+                        </Text>
+                      </View>
+                      <View style={[styles.tbCell, { flex: 1.3, flexBasis: 0, minWidth: 0, overflow: 'hidden', paddingRight: 8 }]}>
+                        <Text style={styles.tbMainText} numberOfLines={1}>{gp.destination}</Text>
+                        <Text style={styles.tbSubText} numberOfLines={1}>{gp.gate}</Text>
+                      </View>
+                      <View style={[styles.tbCell, { flex: 1.25, flexBasis: 0, minWidth: 0, overflow: 'hidden', paddingRight: 8 }]}>
+                        <Text style={[styles.tbMainText, { color: colors.electricBlue }]} numberOfLines={1}>
+                          {gp.issuedBySource}: {gp.issuedByName}
+                        </Text>
+                        <Text style={styles.tbSubText} numberOfLines={1}>Issued {gp.createdAtText}</Text>
+                      </View>
+                      <View style={[styles.tbCell, { flex: 1.25, flexBasis: 0, minWidth: 0, overflow: 'hidden', paddingRight: 8 }]}>
+                        <Text style={styles.tbMainText} numberOfLines={1}>{gp.allowedByName}</Text>
+                        <Text style={styles.tbSubMono} numberOfLines={1}>In: {gp.entryTime} • Out: {gp.exitTime}</Text>
+                      </View>
+                      <View style={[styles.tbCell, { width: 108, flexShrink: 0, paddingRight: 8 }]}>
+                        {renderStatusBadge(badgeKind, gp.statusLabel)}
+                      </View>
+                      <View style={[styles.tbCell, { width: 82, flexShrink: 0, flexDirection: 'row', justifyContent: 'flex-end', gap: 6 }]}>
+                        {canAllow && (
+                          <TouchableOpacity
+                            style={[styles.tbIconBtn, { backgroundColor: '#059669', borderColor: '#059669', width: 'auto', paddingHorizontal: 10 }]}
+                            disabled={actionBusyId === gp.id}
+                            onPress={() => handleSupervisorAllowPass(gp.id)}
+                          >
+                            <Text style={{ fontSize: 11, fontWeight: '800', color: '#FFFFFF' }}>Allow</Text>
+                          </TouchableOpacity>
+                        )}
+                        {canMarkOut && (
+                          <TouchableOpacity
+                            style={[styles.tbIconBtn, { backgroundColor: '#DC2626', borderColor: '#DC2626', width: 'auto', paddingHorizontal: 10 }]}
+                            disabled={actionBusyId === gp.id}
+                            onPress={() => handleSupervisorMarkOut(gp.id)}
+                          >
+                            <Text style={{ fontSize: 11, fontWeight: '800', color: '#FFFFFF' }}>Mark Out</Text>
+                          </TouchableOpacity>
+                        )}
+                      </View>
+                    </View>
+                    </React.Fragment>
+                  );
+                })}
+              </View>
+            </Card>
+          )
+        )}
+
         {/* =============================================================== */}
         {/* 1. LOGINS TAB */}
         {/* =============================================================== */}
         {activeTab === 'logins' && (
-          viewMode === 'cards' ? (
+          pagedLogins.length === 0 ? (
+            renderNoDataState(KeyRound)
+          ) : !isDesktop ? (
             /* Cards View for Logins */
             <View style={[styles.cardsGrid, isDesktop && styles.cardsGridDesktop]}>
-              {filteredLogins.map(login => (
+              {pagedLogins.map(login => (
                 <View 
                   key={login.id} 
                   style={[
@@ -973,68 +1843,67 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
             </View>
           ) : (
             /* Table View for Logins */
-            <Card style={styles.tableCardContainer}>
-              <ScrollView horizontal showsHorizontalScrollIndicator={true} style={styles.tableHorizontalScroll}>
-                <View style={[styles.tableWrapper, { minWidth: 960 }]}>
-                  {/* Table Header Row */}
-                  <View style={styles.tableHeaderRow}>
-                    <Text style={[styles.thCell, { width: 220 }]}>GUARD / OFFICER</Text>
-                    <Text style={[styles.thCell, { width: 170 }]}>ASSIGNED POST</Text>
-                    <Text style={[styles.thCell, { width: 180 }]}>DEVICE & IP</Text>
-                    <Text style={[styles.thCell, { width: 140 }]}>LOGIN TIME</Text>
-                    <Text style={[styles.thCell, { width: 110 }]}>CHANNEL</Text>
-                    <Text style={[styles.thCell, { width: 110 }]}>STATUS</Text>
-                    <Text style={[styles.thCell, { width: 130, textAlign: 'right' }]}>ACTIONS</Text>
-                  </View>
+            <Card noPadding style={styles.tableCardContainer}>
+              <View style={styles.tableWrapper}>
+                {/* Table Header Row */}
+                <View style={styles.tableHeaderRow}>
+                  <Text style={[styles.thCell, { flex: 1.5, flexBasis: 0, minWidth: 0, paddingRight: 8 }]}>GUARD / OFFICER</Text>
+                  <Text style={[styles.thCell, { flex: 1.15, flexBasis: 0, minWidth: 0, paddingRight: 8 }]}>ASSIGNED POST</Text>
+                  <Text style={[styles.thCell, { flex: 1.2, flexBasis: 0, minWidth: 0, paddingRight: 8 }]}>DEVICE &amp; IP</Text>
+                  <Text style={[styles.thCell, { flex: 1, flexBasis: 0, minWidth: 0, paddingRight: 8 }]}>LOGIN TIME</Text>
+                  <Text style={[styles.thCell, { width: 82, flexShrink: 0, paddingRight: 8 }]}>CHANNEL</Text>
+                  <Text style={[styles.thCell, { width: 96, flexShrink: 0, paddingRight: 8 }]}>STATUS</Text>
+                  <Text style={[styles.thCell, { width: 84, flexShrink: 0, textAlign: 'right' }]}>ACTIONS</Text>
+                </View>
 
-                  {/* Table Body Rows */}
-                  {filteredLogins.map((login, idx) => (
-                    <View 
-                      key={login.id} 
-                      style={[styles.tableRow, idx % 2 === 1 && styles.tableRowAlt]}
-                    >
-                      {/* Officer & ID */}
-                      <View style={[styles.tbCell, { width: 220, flexDirection: 'row', alignItems: 'center' }]}>
-                        <View style={styles.tbAvatar}>
-                          <UserCheck size={16} color={colors.electricBlue} />
-                        </View>
-                        <View style={{ flex: 1 }}>
-                          <Text style={styles.tbMainText}>{login.guardName}</Text>
-                          <Text style={styles.tbSubMono}>{login.staffId} • {login.role}</Text>
-                        </View>
+                {/* Table Body Rows */}
+                {pagedLogins.map((login, idx) => (
+                  <View 
+                    key={login.id} 
+                    style={[styles.tableRow, idx % 2 === 1 && styles.tableRowAlt]}
+                  >
+                    {/* Officer & ID */}
+                    <View style={[styles.tbCell, { flex: 1.5, flexBasis: 0, minWidth: 0, overflow: 'hidden', paddingRight: 8, flexDirection: 'row', alignItems: 'center' }]}>
+                      <View style={styles.tbAvatar}>
+                        <UserCheck size={16} color={colors.electricBlue} />
                       </View>
-
-                      {/* Post */}
-                      <View style={[styles.tbCell, { width: 170 }]}>
-                        <Text style={styles.tbMainText}>{login.postName}</Text>
-                        <Text style={styles.tbSubText}>Shift Morning</Text>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={styles.tbMainText} numberOfLines={1}>{login.guardName}</Text>
+                        <Text style={styles.tbSubMono} numberOfLines={1}>{login.staffId} • {login.role}</Text>
                       </View>
+                    </View>
 
-                      {/* Device & IP */}
-                      <View style={[styles.tbCell, { width: 180 }]}>
-                        <Text style={styles.tbMainText} numberOfLines={1}>{login.device}</Text>
-                        <Text style={styles.tbSubMono}>{login.ipAddress} • {login.battery}</Text>
-                      </View>
+                    {/* Post */}
+                    <View style={[styles.tbCell, { flex: 1.15, flexBasis: 0, minWidth: 0, overflow: 'hidden', paddingRight: 8 }]}>
+                      <Text style={styles.tbMainText} numberOfLines={1}>{login.postName}</Text>
+                      <Text style={styles.tbSubText}>Shift Morning</Text>
+                    </View>
 
-                      {/* Login Time */}
-                      <View style={[styles.tbCell, { width: 140 }]}>
-                        <Text style={styles.tbMonoText}>{login.loginTime}</Text>
-                        <Text style={styles.tbSubText}>{login.sessionDuration} active</Text>
-                      </View>
+                    {/* Device & IP */}
+                    <View style={[styles.tbCell, { flex: 1.2, flexBasis: 0, minWidth: 0, overflow: 'hidden', paddingRight: 8 }]}>
+                      <Text style={styles.tbMainText} numberOfLines={1}>{login.device}</Text>
+                      <Text style={styles.tbSubMono} numberOfLines={1}>{login.ipAddress} • {login.battery}</Text>
+                    </View>
 
-                      {/* Channel */}
-                      <View style={[styles.tbCell, { width: 110 }]}>
-                        <Text style={styles.tbMonoText}>{login.radioChannel}</Text>
-                        <Text style={styles.tbSubText}>Priority Band</Text>
-                      </View>
+                    {/* Login Time */}
+                    <View style={[styles.tbCell, { flex: 1, flexBasis: 0, minWidth: 0, overflow: 'hidden', paddingRight: 8 }]}>
+                      <Text style={styles.tbMonoText}>{login.loginTime}</Text>
+                      <Text style={styles.tbSubText}>{login.sessionDuration} active</Text>
+                    </View>
 
-                      {/* Status */}
-                      <View style={[styles.tbCell, { width: 110 }]}>
-                        {renderStatusBadge(login.status)}
-                      </View>
+                    {/* Channel */}
+                    <View style={[styles.tbCell, { width: 82, flexShrink: 0, paddingRight: 8 }]}>
+                      <Text style={styles.tbMonoText}>{login.radioChannel}</Text>
+                      <Text style={styles.tbSubText}>Priority Band</Text>
+                    </View>
 
-                      {/* Action Buttons */}
-                      <View style={[styles.tbCell, { width: 130, flexDirection: 'row', justifyContent: 'flex-end', gap: 6 }]}>
+                    {/* Status */}
+                    <View style={[styles.tbCell, { width: 96, flexShrink: 0, paddingRight: 8 }]}>
+                      {renderStatusBadge(login.status)}
+                    </View>
+
+                    {/* Action Buttons */}
+                    <View style={[styles.tbCell, { width: 84, flexShrink: 0, flexDirection: 'row', justifyContent: 'flex-end', gap: 6 }]}>
                         <TouchableOpacity 
                           style={styles.tbIconBtn} 
                           onPress={() => handleCall(login.guardName, login.phone)}
@@ -1061,8 +1930,7 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
                       </View>
                     </View>
                   ))}
-                </View>
-              </ScrollView>
+              </View>
             </Card>
           )
         )}
@@ -1071,10 +1939,12 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
         {/* 2. VEHICLES TAB */}
         {/* =============================================================== */}
         {activeTab === 'vehicles' && (
-          viewMode === 'cards' ? (
+          pagedVehicles.length === 0 ? (
+            renderNoDataState(Car)
+          ) : !isDesktop ? (
             /* Cards View for Vehicles */
             <View style={[styles.cardsGrid, isDesktop && styles.cardsGridDesktop]}>
-              {filteredVehicles.map(vehicle => (
+              {pagedVehicles.map(vehicle => (
                 <View 
                   key={vehicle.id} 
                   style={[
@@ -1135,20 +2005,44 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
                       </View>
 
                       <View style={styles.microCell}>
-                        <Text style={styles.microLabel}>GATE PASS NUMBER</Text>
-                        <Text style={styles.microMonoValue}>{vehicle.passNumber}</Text>
-                        <Text style={styles.microSubText}>Verified by {vehicle.guardOnDuty}</Text>
+                        <Text style={styles.microLabel}>ISSUED / VERIFIED BY</Text>
+                        <Text style={styles.microMonoValue} numberOfLines={1}>{vehicle.passNumber}</Text>
+                        <Text style={styles.microSubText} numberOfLines={1}>
+                          {vehicle.issuedByDisplay || `By: ${vehicle.guardOnDuty}`}
+                        </Text>
                       </View>
 
                       <View style={styles.microCell}>
-                        <Text style={styles.microLabel}>EXIT GATE</Text>
-                        <Text style={styles.microValue}>{vehicle.exitTime}</Text>
-                        <Text style={styles.microSubText}>{vehicle.exitGate}</Text>
+                        <Text style={styles.microLabel}>INSIDE / OUTSIDE</Text>
+                        <Text style={styles.microValue} numberOfLines={1}>{vehicle.exitTime}</Text>
+                        <Text style={styles.microSubText} numberOfLines={1}>
+                          {vehicle.allowedByDisplay ? `Allowed: ${vehicle.allowedByDisplay}` : vehicle.exitGate}
+                        </Text>
                       </View>
                     </View>
 
                     {/* Action Buttons */}
                     <View style={styles.cardActionsRow}>
+                      {vehicle.actionPassId && vehicle.status !== 'exited' && vehicle.exitTime === 'Inside Now' && (
+                        <TouchableOpacity
+                          style={[styles.actionAlertBtn, { backgroundColor: '#DC2626' }]}
+                          disabled={actionBusyId === vehicle.actionPassId}
+                          onPress={() => vehicle.actionPassId && handleSupervisorMarkOut(vehicle.actionPassId)}
+                        >
+                          <LogOut size={14} color={colors.white} />
+                          <Text style={styles.actionAlertBtnText}>Mark Out</Text>
+                        </TouchableOpacity>
+                      )}
+                      {vehicle.actionPassId && (vehicle.exitTime === 'APPROVED' || vehicle.exitTime === 'READY / APPROVED' || vehicle.exitTime === 'PENDING APPROVAL') && (
+                        <TouchableOpacity
+                          style={[styles.actionAlertBtn, { backgroundColor: '#059669' }]}
+                          disabled={actionBusyId === vehicle.actionPassId}
+                          onPress={() => vehicle.actionPassId && handleSupervisorAllowPass(vehicle.actionPassId)}
+                        >
+                          <CheckCircle2 size={14} color={colors.white} />
+                          <Text style={styles.actionAlertBtnText}>Allow In</Text>
+                        </TouchableOpacity>
+                      )}
                       <TouchableOpacity 
                         style={styles.actionCallBtn}
                         onPress={() => handleCall(vehicle.driverOrResident, vehicle.phone)}
@@ -1184,81 +2078,82 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
             </View>
           ) : (
             /* Table View for Vehicles */
-            <Card style={styles.tableCardContainer}>
-              <ScrollView horizontal showsHorizontalScrollIndicator={true} style={styles.tableHorizontalScroll}>
-                <View style={[styles.tableWrapper, { minWidth: 1050 }]}>
-                  {/* Table Header Row */}
-                  <View style={styles.tableHeaderRow}>
-                    <Text style={[styles.thCell, { width: 170 }]}>PLATE & PASS</Text>
-                    <Text style={[styles.thCell, { width: 130 }]}>CATEGORY / TYPE</Text>
-                    <Text style={[styles.thCell, { width: 210 }]}>DESTINATION & DRIVER</Text>
-                    <Text style={[styles.thCell, { width: 140 }]}>ENTRY GATE & TIME</Text>
-                    <Text style={[styles.thCell, { width: 130 }]}>DURATION INSIDE</Text>
-                    <Text style={[styles.thCell, { width: 130 }]}>PARKING SLOT</Text>
-                    <Text style={[styles.thCell, { width: 110 }]}>STATUS</Text>
-                    <Text style={[styles.thCell, { width: 110, textAlign: 'right' }]}>ACTIONS</Text>
-                  </View>
+            <Card noPadding style={styles.tableCardContainer}>
+              <View style={styles.tableWrapper}>
+                {/* Table Header Row */}
+                <View style={styles.tableHeaderRow}>
+                  <Text style={[styles.thCell, { flex: 1.15, flexBasis: 0, minWidth: 0, paddingRight: 8 }]}>PLATE &amp; PASS</Text>
+                  <Text style={[styles.thCell, { flex: 0.95, flexBasis: 0, minWidth: 0, paddingRight: 8 }]}>CATEGORY</Text>
+                  <Text style={[styles.thCell, { flex: 1.35, flexBasis: 0, minWidth: 0, paddingRight: 8 }]}>DESTINATION &amp; DRIVER</Text>
+                  <Text style={[styles.thCell, { flex: 1.05, flexBasis: 0, minWidth: 0, paddingRight: 8 }]}>ENTRY GATE</Text>
+                  <Text style={[styles.thCell, { flex: 0.95, flexBasis: 0, minWidth: 0, paddingRight: 8 }]}>DURATION</Text>
+                  <Text style={[styles.thCell, { flex: 1.05, flexBasis: 0, minWidth: 0, paddingRight: 8 }]}>ISSUED / SLOT</Text>
+                  <Text style={[styles.thCell, { width: 96, flexShrink: 0, paddingRight: 8 }]}>STATUS</Text>
+                  <Text style={[styles.thCell, { width: 76, flexShrink: 0, textAlign: 'right' }]}>ACTIONS</Text>
+                </View>
 
-                  {/* Table Body Rows */}
-                  {filteredVehicles.map((vehicle, idx) => (
-                    <View 
-                      key={vehicle.id} 
-                      style={[
-                        styles.tableRow, 
-                        idx % 2 === 1 && styles.tableRowAlt,
-                        vehicle.status === 'overstay' && { backgroundColor: 'rgba(225, 29, 72, 0.05)' }
-                      ]}
-                    >
-                      {/* Plate & Pass */}
-                      <View style={[styles.tbCell, { width: 170 }]}>
-                        <Text style={styles.tbPlateMono}>{vehicle.plateNumber}</Text>
-                        <Text style={styles.tbSubMono}>{vehicle.passNumber}</Text>
+                {/* Table Body Rows */}
+                {pagedVehicles.map((vehicle, idx) => (
+                  <View 
+                    key={vehicle.id} 
+                    style={[
+                      styles.tableRow, 
+                      idx % 2 === 1 && styles.tableRowAlt,
+                      vehicle.status === 'overstay' && { backgroundColor: 'rgba(225, 29, 72, 0.05)' }
+                    ]}
+                  >
+                    {/* Plate & Pass */}
+                    <View style={[styles.tbCell, { flex: 1.15, flexBasis: 0, minWidth: 0, overflow: 'hidden', paddingRight: 8 }]}>
+                      <Text style={styles.tbPlateMono} numberOfLines={1}>{vehicle.plateNumber}</Text>
+                      <Text style={styles.tbSubMono} numberOfLines={1}>{vehicle.passNumber}</Text>
+                    </View>
+
+                    {/* Category & Type */}
+                    <View style={[styles.tbCell, { flex: 0.95, flexBasis: 0, minWidth: 0, overflow: 'hidden', paddingRight: 8 }]}>
+                      <View style={styles.categoryBadge}>
+                        <Text style={styles.categoryBadgeText} numberOfLines={1}>{vehicle.category}</Text>
                       </View>
+                      <Text style={styles.tbSubText} numberOfLines={1}>{vehicle.vehicleType}</Text>
+                    </View>
 
-                      {/* Category & Type */}
-                      <View style={[styles.tbCell, { width: 130 }]}>
-                        <View style={styles.categoryBadge}>
-                          <Text style={styles.categoryBadgeText}>{vehicle.category}</Text>
-                        </View>
-                        <Text style={styles.tbSubText} numberOfLines={1}>{vehicle.vehicleType}</Text>
-                      </View>
+                    {/* Destination & Driver */}
+                    <View style={[styles.tbCell, { flex: 1.35, flexBasis: 0, minWidth: 0, overflow: 'hidden', paddingRight: 8 }]}>
+                      <Text style={styles.tbMainText} numberOfLines={1}>{vehicle.unitOrDestination}</Text>
+                      <Text style={styles.tbSubText} numberOfLines={1}>{vehicle.driverOrResident}</Text>
+                    </View>
 
-                      {/* Destination & Driver */}
-                      <View style={[styles.tbCell, { width: 210 }]}>
-                        <Text style={styles.tbMainText}>{vehicle.unitOrDestination}</Text>
-                        <Text style={styles.tbSubText} numberOfLines={1}>{vehicle.driverOrResident}</Text>
-                      </View>
+                    {/* Entry Gate & Time */}
+                    <View style={[styles.tbCell, { flex: 1.05, flexBasis: 0, minWidth: 0, overflow: 'hidden', paddingRight: 8 }]}>
+                      <Text style={styles.tbMonoText} numberOfLines={1}>{vehicle.entryTime}</Text>
+                      <Text style={styles.tbSubText} numberOfLines={1}>{vehicle.entryGate}</Text>
+                    </View>
 
-                      {/* Entry Gate & Time */}
-                      <View style={[styles.tbCell, { width: 140 }]}>
-                        <Text style={styles.tbMonoText}>{vehicle.entryTime}</Text>
-                        <Text style={styles.tbSubText}>{vehicle.entryGate}</Text>
-                      </View>
+                    {/* Duration Inside */}
+                    <View style={[styles.tbCell, { flex: 0.95, flexBasis: 0, minWidth: 0, overflow: 'hidden', paddingRight: 8 }]}>
+                      <Text style={[
+                        styles.tbMonoText, 
+                        vehicle.status === 'overstay' && { color: colors.danger, fontWeight: '800' }
+                      ]} numberOfLines={1}>
+                        {vehicle.durationInside}
+                      </Text>
+                      <Text style={styles.tbSubText} numberOfLines={1}>Exit: {vehicle.exitTime}</Text>
+                    </View>
 
-                      {/* Duration Inside */}
-                      <View style={[styles.tbCell, { width: 130 }]}>
-                        <Text style={[
-                          styles.tbMonoText, 
-                          vehicle.status === 'overstay' && { color: colors.danger, fontWeight: '800' }
-                        ]}>
-                          {vehicle.durationInside}
-                        </Text>
-                        <Text style={styles.tbSubText}>Exit: {vehicle.exitTime}</Text>
-                      </View>
+                    {/* Parking Slot */}
+                    <View style={[styles.tbCell, { flex: 1.05, flexBasis: 0, minWidth: 0, overflow: 'hidden', paddingRight: 8 }]}>
+                      <Text style={styles.tbMainText} numberOfLines={1}>{vehicle.issuedByDisplay || vehicle.parkingSlot}</Text>
+                      <Text style={styles.tbSubText} numberOfLines={1}>
+                        {vehicle.allowedByDisplay ? `Allowed: ${vehicle.allowedByDisplay}` : `By: ${vehicle.guardOnDuty}`}
+                      </Text>
+                    </View>
 
-                      {/* Parking Slot */}
-                      <View style={[styles.tbCell, { width: 130 }]}>
-                        <Text style={styles.tbMainText}>{vehicle.parkingSlot}</Text>
-                        <Text style={styles.tbSubText}>Guard: {vehicle.guardOnDuty}</Text>
-                      </View>
+                    {/* Status Badge */}
+                    <View style={[styles.tbCell, { width: 96, flexShrink: 0, paddingRight: 8 }]}>
+                      {renderStatusBadge(vehicle.status)}
+                    </View>
 
-                      {/* Status Badge */}
-                      <View style={[styles.tbCell, { width: 110 }]}>
-                        {renderStatusBadge(vehicle.status)}
-                      </View>
-
-                      {/* Action Buttons */}
-                      <View style={[styles.tbCell, { width: 110, flexDirection: 'row', justifyContent: 'flex-end', gap: 6 }]}>
+                    {/* Action Buttons */}
+                    <View style={[styles.tbCell, { width: 76, flexShrink: 0, flexDirection: 'row', justifyContent: 'flex-end', gap: 6 }]}>
                         <TouchableOpacity 
                           style={styles.tbIconBtn} 
                           onPress={() => handleCall(vehicle.driverOrResident, vehicle.phone)}
@@ -1278,8 +2173,7 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
                       </View>
                     </View>
                   ))}
-                </View>
-              </ScrollView>
+              </View>
             </Card>
           )
         )}
@@ -1288,10 +2182,12 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
         {/* 3. EMPLOYEES TAB */}
         {/* =============================================================== */}
         {activeTab === 'employees' && (
-          viewMode === 'cards' ? (
+          pagedEmployees.length === 0 ? (
+            renderNoDataState(Users)
+          ) : !isDesktop ? (
             /* Cards View for Employees */
             <View style={[styles.cardsGrid, isDesktop && styles.cardsGridDesktop]}>
-              {filteredEmployees.map(emp => (
+              {pagedEmployees.map(emp => (
                 <View 
                   key={emp.id} 
                   style={[
@@ -1384,68 +2280,67 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
             </View>
           ) : (
             /* Table View for Employees */
-            <Card style={styles.tableCardContainer}>
-              <ScrollView horizontal showsHorizontalScrollIndicator={true} style={styles.tableHorizontalScroll}>
-                <View style={[styles.tableWrapper, { minWidth: 1000 }]}>
-                  {/* Table Header Row */}
-                  <View style={styles.tableHeaderRow}>
-                    <Text style={[styles.thCell, { width: 220 }]}>OFFICER & STAFF ID</Text>
-                    <Text style={[styles.thCell, { width: 170 }]}>ROLE & DESIGNATION</Text>
-                    <Text style={[styles.thCell, { width: 200 }]}>ASSIGNED ZONE / POST</Text>
-                    <Text style={[styles.thCell, { width: 160 }]}>SHIFT & ATTENDANCE</Text>
-                    <Text style={[styles.thCell, { width: 120 }]}>RADIO & CAM</Text>
-                    <Text style={[styles.thCell, { width: 110 }]}>STATUS</Text>
-                    <Text style={[styles.thCell, { width: 120, textAlign: 'right' }]}>ACTIONS</Text>
-                  </View>
+            <Card noPadding style={styles.tableCardContainer}>
+              <View style={styles.tableWrapper}>
+                {/* Table Header Row */}
+                <View style={styles.tableHeaderRow}>
+                  <Text style={[styles.thCell, { flex: 1.45, flexBasis: 0, minWidth: 0, paddingRight: 8 }]}>OFFICER &amp; STAFF ID</Text>
+                  <Text style={[styles.thCell, { flex: 1.1, flexBasis: 0, minWidth: 0, paddingRight: 8 }]}>ROLE &amp; DESIGNATION</Text>
+                  <Text style={[styles.thCell, { flex: 1.25, flexBasis: 0, minWidth: 0, paddingRight: 8 }]}>ASSIGNED ZONE / POST</Text>
+                  <Text style={[styles.thCell, { flex: 1.1, flexBasis: 0, minWidth: 0, paddingRight: 8 }]}>SHIFT &amp; ATTENDANCE</Text>
+                  <Text style={[styles.thCell, { width: 88, flexShrink: 0, paddingRight: 8 }]}>RADIO &amp; CAM</Text>
+                  <Text style={[styles.thCell, { width: 96, flexShrink: 0, paddingRight: 8 }]}>STATUS</Text>
+                  <Text style={[styles.thCell, { width: 104, flexShrink: 0, textAlign: 'right' }]}>ACTIONS</Text>
+                </View>
 
-                  {/* Table Body Rows */}
-                  {filteredEmployees.map((emp, idx) => (
-                    <View 
-                      key={emp.id} 
-                      style={[styles.tableRow, idx % 2 === 1 && styles.tableRowAlt]}
-                    >
-                      {/* Name & ID */}
-                      <View style={[styles.tbCell, { width: 220, flexDirection: 'row', alignItems: 'center' }]}>
-                        <View style={[styles.tbAvatar, { backgroundColor: 'rgba(56, 164, 247, 0.15)' }]}>
-                          <Users size={16} color={colors.primaryNavy} />
-                        </View>
-                        <View style={{ flex: 1 }}>
-                          <Text style={styles.tbMainText}>{emp.name}</Text>
-                          <Text style={styles.tbSubMono}>{emp.staffId} • {emp.phone}</Text>
-                        </View>
+                {/* Table Body Rows */}
+                {pagedEmployees.map((emp, idx) => (
+                  <View 
+                    key={emp.id} 
+                    style={[styles.tableRow, idx % 2 === 1 && styles.tableRowAlt]}
+                  >
+                    {/* Name & ID */}
+                    <View style={[styles.tbCell, { flex: 1.45, flexBasis: 0, minWidth: 0, overflow: 'hidden', paddingRight: 8, flexDirection: 'row', alignItems: 'center' }]}>
+                      <View style={[styles.tbAvatar, { backgroundColor: 'rgba(56, 164, 247, 0.15)' }]}>
+                        <Users size={16} color={colors.primaryNavy} />
                       </View>
-
-                      {/* Role */}
-                      <View style={[styles.tbCell, { width: 170 }]}>
-                        <Text style={styles.tbMainText}>{emp.role}</Text>
-                        <Text style={styles.tbSubText}>Security Dept</Text>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={styles.tbMainText} numberOfLines={1}>{emp.name}</Text>
+                        <Text style={styles.tbSubMono} numberOfLines={1}>{emp.staffId} • {emp.phone}</Text>
                       </View>
+                    </View>
 
-                      {/* Zone */}
-                      <View style={[styles.tbCell, { width: 200 }]}>
-                        <Text style={styles.tbMainText}>{emp.assignedZone}</Text>
-                        <Text style={styles.tbSubText}>Manning checkpoint</Text>
-                      </View>
+                    {/* Role */}
+                    <View style={[styles.tbCell, { flex: 1.1, flexBasis: 0, minWidth: 0, overflow: 'hidden', paddingRight: 8 }]}>
+                      <Text style={styles.tbMainText} numberOfLines={1}>{emp.role}</Text>
+                      <Text style={styles.tbSubText}>Security Dept</Text>
+                    </View>
 
-                      {/* Shift & Attendance */}
-                      <View style={[styles.tbCell, { width: 160 }]}>
-                        <Text style={styles.tbMainText}>{emp.shift}</Text>
-                        <Text style={styles.tbSubText}>{emp.attendance}</Text>
-                      </View>
+                    {/* Zone */}
+                    <View style={[styles.tbCell, { flex: 1.25, flexBasis: 0, minWidth: 0, overflow: 'hidden', paddingRight: 8 }]}>
+                      <Text style={styles.tbMainText} numberOfLines={1}>{emp.assignedZone}</Text>
+                      <Text style={styles.tbSubText}>Manning checkpoint</Text>
+                    </View>
 
-                      {/* Radio & BodyCam */}
-                      <View style={[styles.tbCell, { width: 120 }]}>
-                        <Text style={styles.tbMonoText}>{emp.radioChannel}</Text>
-                        <Text style={styles.tbSubText}>{emp.bodyCam}</Text>
-                      </View>
+                    {/* Shift & Attendance */}
+                    <View style={[styles.tbCell, { flex: 1.1, flexBasis: 0, minWidth: 0, overflow: 'hidden', paddingRight: 8 }]}>
+                      <Text style={styles.tbMainText} numberOfLines={1}>{emp.shift}</Text>
+                      <Text style={styles.tbSubText} numberOfLines={1}>{emp.attendance}</Text>
+                    </View>
 
-                      {/* Status */}
-                      <View style={[styles.tbCell, { width: 110 }]}>
-                        {renderStatusBadge(emp.status)}
-                      </View>
+                    {/* Radio & BodyCam */}
+                    <View style={[styles.tbCell, { width: 88, flexShrink: 0, paddingRight: 8 }]}>
+                      <Text style={styles.tbMonoText}>{emp.radioChannel}</Text>
+                      <Text style={styles.tbSubText}>{emp.bodyCam}</Text>
+                    </View>
 
-                      {/* Actions */}
-                      <View style={[styles.tbCell, { width: 120, flexDirection: 'row', justifyContent: 'flex-end', gap: 6 }]}>
+                    {/* Status */}
+                    <View style={[styles.tbCell, { width: 96, flexShrink: 0, paddingRight: 8 }]}>
+                      {renderStatusBadge(emp.status)}
+                    </View>
+
+                    {/* Actions */}
+                    <View style={[styles.tbCell, { width: 104, flexShrink: 0, flexDirection: 'row', justifyContent: 'flex-end', gap: 6 }]}>
                         <TouchableOpacity 
                           style={styles.tbIconBtn} 
                           onPress={() => handleCall(emp.name, emp.phone)}
@@ -1472,25 +2367,94 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
                       </View>
                     </View>
                   ))}
-                </View>
-              </ScrollView>
+              </View>
             </Card>
           )
+        )}
+
+        <PaginationBar
+          page={currentPage}
+          totalPages={activeTotalPages}
+          totalItems={activeTotalForPagination}
+          pageSize={PAGE_SIZE}
+          onPageChange={setCurrentPage}
+        />
+        </>
         )}
 
           </>
         )}
 
       </ScrollView>
+      )}
+      </View>
+
+      {/* Direct Supervisor Modals (+ Add Visitor/Delivery & + Add Vehicle) */}
+      <SecurityEntryModal
+        visible={entryModalOpen}
+        onClose={() => setEntryModalOpen(false)}
+        onSubmitted={() => loadActivePageData(false, true)}
+      />
+      <SecurityVehicleModal
+        visible={vehicleModalOpen}
+        onClose={() => setVehicleModalOpen(false)}
+        onSubmitted={() => loadActivePageData(false, true)}
+      />
+
+      {/* Live Gate Pass Approval Notification Banner */}
+      {supPassAlert && (
+        <View style={[styles.supLiveAlertCard, isDesktop && { maxWidth: 420, right: 24, left: 'auto' as any }]}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <View style={styles.supLiveAlertIcon}>
+              <Bell size={18} color="#FFFFFF" />
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={styles.supLiveAlertTitle}>RESIDENT GATE PASS APPROVED</Text>
+              <Text style={styles.supLiveAlertName} numberOfLines={1}>
+                {supPassAlert.visitorName} • {supPassAlert.destination}
+              </Text>
+            </View>
+            <TouchableOpacity onPress={() => setSupPassAlert(null)} style={{ padding: 4 }}>
+              <X size={16} color={colors.secondaryText} />
+            </TouchableOpacity>
+          </View>
+          <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+            <TouchableOpacity
+              style={styles.supLiveAllowBtn}
+              disabled={actionBusyId === supPassAlert.id}
+              onPress={async () => {
+                const targetId = supPassAlert.id;
+                setSupPassAlert(null);
+                await handleSupervisorAllowPass(targetId);
+              }}
+              activeOpacity={0.85}
+            >
+              <Check size={15} color="#FFFFFF" />
+              <Text style={styles.supLiveAllowBtnText}>Allow In</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.supLiveViewBtn}
+              onPress={() => {
+                setSupPassAlert(null);
+                setMobilePage('passes');
+              }}
+              activeOpacity={0.85}
+            >
+              <Text style={styles.supLiveViewBtnText}>Open Passes</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      )}
 
       {/* Mobile Bottom Navigation Bar (Dedicated Pages Across All Mobile Resolutions) */}
       {!isDesktop && (
         <View style={styles.mobileBottomBar}>
           {[
-            { key: 'overview' as MobilePageType, label: 'Overview', icon: LayoutDashboard },
-            { key: 'logins' as MobilePageType, label: 'Logins', icon: KeyRound, count: loginRecords.length },
-            { key: 'vehicles' as MobilePageType, label: 'Vehicles', icon: Car, count: vehicleRecords.length },
-            { key: 'employees' as MobilePageType, label: 'Staff', icon: Users, count: employeeRecords.length },
+            { key: 'overview' as MobilePageType, label: 'Home', icon: LayoutDashboard },
+            { key: 'passes' as MobilePageType, label: 'Passes', icon: Ticket, count: counts.totalPasses },
+            { key: 'vehicles' as MobilePageType, label: 'Veh.', icon: Car, count: totalVehiclesCombined },
+            { key: 'logins' as MobilePageType, label: 'Logins', icon: KeyRound, count: counts.activeGuards },
+            { key: 'employees' as MobilePageType, label: 'Staff', icon: Users, count: counts.guardsOnDuty },
           ].map((item) => {
             const active = mobilePage === item.key;
             const IconComp = item.icon;
@@ -1505,9 +2469,9 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
                 }}
                 activeOpacity={0.8}
               >
-                <IconComp size={16} color={active ? colors.electricBlue : colors.secondaryText} />
+                <IconComp size={15} color={active ? colors.electricBlue : colors.secondaryText} />
                 <Text style={[styles.mobileBottomText, active && styles.mobileBottomTextActive]} numberOfLines={1}>
-                  {item.label}{item.count !== undefined ? ` (${item.count})` : ''}
+                  {item.label}{item.count !== undefined ? `(${item.count})` : ''}
                 </Text>
               </TouchableOpacity>
             );
@@ -1522,25 +2486,141 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: colors.background,
+    overflow: 'hidden',
+  },
+  ambientOrbTopLeft: {
+    position: 'absolute',
+    top: -110,
+    left: -90,
+    width: 340,
+    height: 340,
+    borderRadius: 170,
+    backgroundColor: 'rgba(96, 165, 250, 0.22)',
+    ...Platform.select({ web: { filter: 'blur(72px)', pointerEvents: 'none' } as any }),
+  },
+  ambientOrbRight: {
+    position: 'absolute',
+    top: '28%' as any,
+    right: -120,
+    width: 420,
+    height: 420,
+    borderRadius: 210,
+    backgroundColor: 'rgba(125, 211, 252, 0.26)',
+    ...Platform.select({ web: { filter: 'blur(80px)', pointerEvents: 'none' } as any }),
+  },
+  ambientOrbBottom: {
+    position: 'absolute',
+    bottom: -110,
+    left: '26%' as any,
+    width: 380,
+    height: 380,
+    borderRadius: 190,
+    backgroundColor: 'rgba(165, 180, 252, 0.22)',
+    ...Platform.select({ web: { filter: 'blur(80px)', pointerEvents: 'none' } as any }),
+  },
+  mainShell: {
+    flex: 1,
+    minWidth: 0,
+  },
+  supLiveAlertCard: {
+    position: 'absolute',
+    bottom: 84,
+    left: 14,
+    right: 14,
+    borderRadius: 24,
+    padding: 14,
+    backgroundColor: 'rgba(255, 255, 255, 0.90)',
+    borderWidth: 1.5,
+    borderColor: 'rgba(16, 185, 129, 0.45)',
+    zIndex: 90,
+    ...Platform.select({
+      web: {
+        ...residentGlassWeb.glassModal,
+      } as any,
+    }),
+  },
+  supLiveAlertIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 13,
+    backgroundColor: '#059669',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  supLiveAlertTitle: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#047857',
+    letterSpacing: 0.6,
+  },
+  supLiveAlertName: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: '#0F172A',
+    marginTop: 1,
+  },
+  supLiveAllowBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#059669',
+    borderRadius: 14,
+    paddingVertical: 10,
+  },
+  supLiveAllowBtnText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  supLiveViewBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 14,
+    backgroundColor: 'rgba(239, 246, 255, 0.92)',
+    borderWidth: 1,
+    borderColor: 'rgba(191, 219, 254, 0.9)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  supLiveViewBtnText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#2563EB',
   },
   
-  // Header
+  // Floating Glass Pill Header
   topHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    backgroundColor: 'rgba(255, 255, 255, 0.92)',
-    borderBottomWidth: 1,
-    borderBottomColor: 'rgba(255, 255, 255, 0.95)',
+    marginHorizontal: 12,
+    marginTop: 10,
+    marginBottom: 4,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 24,
+    backgroundColor: 'rgba(255, 255, 255, 0.44)',
+    borderWidth: 1.5,
+    borderColor: 'rgba(255, 255, 255, 0.85)',
+    shadowColor: '#2563EB',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.14,
+    shadowRadius: 24,
+    elevation: 4,
     ...Platform.select({
       web: {
-        backdropFilter: 'blur(20px)',
-        WebkitBackdropFilter: 'blur(20px)',
-        boxShadow: '0 4px 20px -4px rgba(37, 99, 235, 0.08)',
+        ...residentGlassWeb.floatingHeader,
       } as any,
     }),
+  },
+  topHeaderDesktop: {
+    marginHorizontal: 20,
+    marginTop: 12,
+    marginBottom: 4,
+    paddingHorizontal: 18,
+    paddingVertical: 10,
   },
   headerLeft: {
     flexDirection: 'row',
@@ -1555,22 +2635,22 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   logoBadge: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
+    width: 38,
+    height: 38,
+    borderRadius: 12,
     backgroundColor: '#FFFFFF',
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 8,
+    marginRight: 10,
     overflow: 'hidden',
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.95)',
+    borderColor: 'rgba(226, 232, 240, 0.9)',
     flexShrink: 0,
   },
   logoImage: {
     width: '100%',
     height: '100%',
-    borderRadius: 9,
+    borderRadius: 11,
   },
   headerTitleGroup: {
     flex: 1,
@@ -1582,9 +2662,10 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   brandTitle: {
-    fontSize: 15,
+    fontSize: 16,
     fontWeight: '800',
-    color: colors.primaryNavy,
+    color: '#0F172A',
+    letterSpacing: -0.2,
   },
   supervisorPill: {
     backgroundColor: 'rgba(37, 99, 235, 0.10)',
@@ -1603,13 +2684,15 @@ const styles = StyleSheet.create({
   },
   subDutyText: {
     fontSize: 10,
-    color: colors.secondaryText,
+    fontWeight: '700',
+    color: '#3B82F6',
+    letterSpacing: 1.0,
     marginTop: 1,
   },
   headerRight: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
     flexShrink: 0,
   },
   livePulseBox: {
@@ -1640,28 +2723,36 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 5,
     backgroundColor: colors.electricBlue,
-    paddingHorizontal: 8,
-    paddingVertical: 6,
-    borderRadius: 9,
+    paddingHorizontal: 12,
+    height: 36,
+    borderRadius: 18,
     flexShrink: 0,
     ...Platform.select({
       web: {
-        boxShadow: '0 4px 12px rgba(37, 99, 235, 0.25)',
+        boxShadow: '0 4px 12px rgba(37, 99, 235, 0.28)',
       } as any,
     }),
   },
   switchGateBtnText: {
-    fontSize: 11,
-    fontWeight: '700',
+    fontSize: 11.5,
+    fontWeight: '800',
     color: colors.white,
   },
   exitBtn: {
-    padding: 7,
-    borderRadius: 9,
-    backgroundColor: 'rgba(255, 255, 255, 0.8)',
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(255, 255, 255, 0.88)',
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.95)',
+    borderColor: 'rgba(255, 255, 255, 0.98)',
     flexShrink: 0,
+    ...Platform.select({
+      web: {
+        boxShadow: '0 2px 10px rgba(15, 23, 42, 0.08)',
+      } as any,
+    }),
   },
 
   // Main Scroll Content
@@ -1673,10 +2764,193 @@ const styles = StyleSheet.create({
     paddingBottom: 88,
   },
   scrollContentDesktop: {
-    padding: 24,
-    maxWidth: 1440,
-    alignSelf: 'center',
+    padding: 20,
     width: '100%',
+    paddingBottom: 48,
+  },
+  desktopOverviewLower: {
+    marginTop: 4,
+  },
+  desktopRecentCard: {
+    padding: 18,
+  },
+  desktopRecentHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    marginBottom: 14,
+  },
+  desktopRecentTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: colors.primaryNavy,
+  },
+  desktopRecentSub: {
+    fontSize: 12,
+    color: colors.secondaryText,
+    marginTop: 2,
+  },
+  viewAllPillBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    backgroundColor: 'rgba(239, 246, 255, 0.92)',
+    borderWidth: 1,
+    borderColor: 'rgba(191, 219, 254, 0.9)',
+  },
+  viewAllPillText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.electricBlue,
+  },
+  emptyPreviewText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.secondaryText,
+    paddingVertical: 18,
+    textAlign: 'center',
+  },
+  emptyStateCard: {
+    padding: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  emptyIconCircle: {
+    width: 54,
+    height: 54,
+    borderRadius: 18,
+    backgroundColor: 'rgba(37, 99, 235, 0.10)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 12,
+  },
+  emptyStateTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: colors.primaryNavy,
+  },
+  emptyStateSub: {
+    fontSize: 12.5,
+    color: colors.secondaryText,
+    marginTop: 4,
+    textAlign: 'center',
+  },
+  previewList: {
+    gap: 8,
+  },
+  previewRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    padding: 12,
+    borderRadius: 18,
+    backgroundColor: 'rgba(255, 255, 255, 0.50)',
+    borderWidth: 1.5,
+    borderColor: 'rgba(255, 255, 255, 0.85)',
+  },
+  previewRowLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    flex: 1,
+    minWidth: 0,
+  },
+  previewIconBox: {
+    width: 34,
+    height: 34,
+    borderRadius: 11,
+    backgroundColor: 'rgba(37, 99, 235, 0.10)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  previewName: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.primaryNavy,
+  },
+  previewMeta: {
+    fontSize: 11.5,
+    color: colors.secondaryText,
+    marginTop: 1,
+  },
+  previewRowRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flexShrink: 0,
+  },
+  desktopPageHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 20,
+    paddingVertical: 15,
+    borderRadius: 24,
+    backgroundColor: 'rgba(255, 255, 255, 0.62)',
+    borderWidth: 1.5,
+    borderColor: 'rgba(255, 255, 255, 0.88)',
+    marginBottom: 14,
+    ...Platform.select({
+      web: {
+        ...residentGlassWeb.pageBanner,
+      } as any,
+    }),
+  },
+  desktopPageTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  desktopPageTitle: {
+    fontSize: 20,
+    fontWeight: '800',
+    color: colors.primaryNavy,
+    letterSpacing: -0.3,
+  },
+  desktopPageSub: {
+    fontSize: 12.5,
+    color: colors.secondaryText,
+    marginTop: 2,
+  },
+  desktopPageAddBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: colors.electricBlue,
+    paddingHorizontal: 15,
+    paddingVertical: 10,
+    borderRadius: 14,
+    flexShrink: 0,
+    ...Platform.select({
+      web: {
+        boxShadow: '0 6px 16px -4px rgba(37, 99, 235, 0.32)',
+      } as any,
+    }),
+  },
+  desktopPageAddBtnText: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: colors.white,
+  },
+  pageAddBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: colors.electricBlue,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+    marginLeft: 4,
+  },
+  pageAddBtnText: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: colors.white,
   },
 
   // Mobile Sub-Page Header & Overview Directory
@@ -1783,22 +3057,20 @@ const styles = StyleSheet.create({
   },
   mobileBottomBar: {
     position: 'absolute',
-    left: 10,
-    right: 10,
-    bottom: 10,
+    left: 12,
+    right: 12,
+    bottom: 12,
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(255, 255, 255, 0.95)',
-    borderRadius: 18,
-    padding: 5,
-    borderWidth: 1,
-    borderColor: 'rgba(226, 232, 240, 0.95)',
+    backgroundColor: 'rgba(255, 255, 255, 0.48)',
+    borderRadius: 26,
+    padding: 6,
+    borderWidth: 1.5,
+    borderColor: 'rgba(255, 255, 255, 0.86)',
     gap: 4,
     ...Platform.select({
       web: {
-        backdropFilter: 'blur(16px)',
-        WebkitBackdropFilter: 'blur(16px)',
-        boxShadow: '0 10px 28px -4px rgba(15, 23, 42, 0.16)',
+        ...residentGlassWeb.glassDock,
       } as any,
     }),
   },
@@ -1852,6 +3124,71 @@ const styles = StyleSheet.create({
     padding: 12,
     marginBottom: 0,
     height: '100%',
+  },
+  glassKpiCard: {
+    backgroundColor: 'rgba(255, 255, 255, 0.60)',
+    borderRadius: 24,
+    borderWidth: 1.5,
+    borderColor: 'rgba(255, 255, 255, 0.88)',
+    padding: 16,
+    height: '100%',
+    ...Platform.select({
+      web: {
+        ...residentGlassWeb.glassStatWhite,
+      } as any,
+    }),
+  },
+  glassKpiCardBlue: {
+    backgroundColor: 'rgba(226, 240, 255, 0.56)',
+    borderColor: 'rgba(191, 219, 254, 0.85)',
+    ...Platform.select({
+      web: {
+        ...residentGlassWeb.glassStatBlue,
+      } as any,
+    }),
+  },
+  glassNavPill: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: 'rgba(37, 99, 235, 0.10)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  glassKpiNumber: {
+    fontSize: 24,
+    fontWeight: '900',
+    color: colors.primaryNavy,
+    letterSpacing: -0.5,
+    marginBottom: 2,
+  },
+  glassKpiTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: colors.primaryNavy,
+  },
+  glassKpiSub: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: colors.secondaryText,
+    marginTop: 3,
+  },
+  glassGateCtaCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: 'rgba(255, 255, 255, 0.72)',
+    borderWidth: 1.5,
+    borderColor: 'rgba(191, 219, 254, 0.95)',
+    borderRadius: 18,
+    padding: 14,
+    ...Platform.select({
+      web: {
+        backdropFilter: 'blur(22px) saturate(180%)',
+        WebkitBackdropFilter: 'blur(22px) saturate(180%)',
+        boxShadow: '0 8px 24px -6px rgba(37, 99, 235, 0.16), inset 0 1px 0 #FFFFFF',
+      } as any,
+    }),
   },
   metricCardHeader: {
     flexDirection: 'row',
@@ -2021,8 +3358,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     alignItems: 'center',
+    justifyContent: 'flex-start',
     gap: 10,
     marginBottom: 16,
+    zIndex: 60,
   },
   toolbarRowMobile: {
     flexDirection: 'column',
@@ -2030,25 +3369,25 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   searchBarWrapper: {
-    flex: 1,
-    minWidth: 260,
+    width: 310,
+    maxWidth: '100%',
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(255, 255, 255, 0.85)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.95)',
-    borderRadius: 12,
-    paddingHorizontal: 12,
+    backgroundColor: 'rgba(255, 255, 255, 0.54)',
+    borderWidth: 1.5,
+    borderColor: 'rgba(255, 255, 255, 0.88)',
+    borderRadius: 16,
+    paddingHorizontal: 13,
     height: 40,
     ...Platform.select({
       web: {
-        boxShadow: '0 2px 8px rgba(37, 99, 235, 0.05)',
+        backdropFilter: 'blur(18px) saturate(180%)',
+        WebkitBackdropFilter: 'blur(18px) saturate(180%)',
+        boxShadow: '0 6px 18px rgba(37, 99, 235, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.92)',
       } as any,
     }),
   },
   searchBarWrapperMobile: {
-    flex: 0,
-    minWidth: 0,
     width: '100%',
   },
   searchIcon: {
@@ -2068,31 +3407,156 @@ const styles = StyleSheet.create({
   clearBtn: {
     padding: 4,
   },
-  filterPillsContainer: {
+  filterDropdownWrap: {
+    position: 'relative',
+    zIndex: 80,
+  },
+  filterDropdownWrapMobile: {
+    width: '100%',
+  },
+  filterDropdownBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    height: 40,
+    paddingHorizontal: 14,
+    borderRadius: 16,
+    backgroundColor: 'rgba(255, 255, 255, 0.56)',
+    borderWidth: 1.5,
+    borderColor: 'rgba(255, 255, 255, 0.88)',
+    ...Platform.select({
+      web: {
+        backdropFilter: 'blur(18px) saturate(180%)',
+        WebkitBackdropFilter: 'blur(18px) saturate(180%)',
+        boxShadow: '0 6px 18px rgba(37, 99, 235, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.92)',
+      } as any,
+    }),
+  },
+  filterDropdownBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.primaryNavy,
+    flexShrink: 1,
+  },
+  dateFilterBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  dateFilterBarMobile: {
+    width: '100%',
+  },
+  dateChipBtn: {
+    height: 38,
+    paddingHorizontal: 13,
+    borderRadius: 15,
+    backgroundColor: 'rgba(255, 255, 255, 0.54)',
+    borderWidth: 1.5,
+    borderColor: 'rgba(255, 255, 255, 0.88)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dateChipBtnActive: {
+    backgroundColor: '#2563EB',
+    borderColor: '#1D4ED8',
+  },
+  dateChipText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: colors.primaryNavy,
+  },
+  dateChipTextActive: {
+    color: '#FFFFFF',
+  },
+  webDateInputWrap: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+    height: 38,
+    paddingHorizontal: 11,
+    borderRadius: 15,
+    backgroundColor: 'rgba(255, 255, 255, 0.56)',
+    borderWidth: 1.5,
+    borderColor: 'rgba(255, 255, 255, 0.88)',
   },
-  filterPill: {
+  dateGroupHeadingCard: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
     paddingHorizontal: 12,
     paddingVertical: 7,
-    borderRadius: 10,
-    backgroundColor: 'rgba(255, 255, 255, 0.75)',
+    borderRadius: 14,
+    backgroundColor: 'rgba(226, 240, 255, 0.58)',
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.95)',
+    borderColor: 'rgba(255, 255, 255, 0.88)',
+    marginTop: 4,
   },
-  activeFilterPill: {
-    backgroundColor: 'rgba(37, 99, 235, 0.12)',
-    borderColor: colors.electricBlue,
-  },
-  filterPillText: {
+  dateGroupHeadingText: {
     fontSize: 12,
-    fontWeight: '600',
-    color: colors.secondaryText,
+    fontWeight: '800',
+    color: colors.primaryNavy,
   },
-  activeFilterPillText: {
+  tableDateGroupRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    backgroundColor: 'rgba(226, 240, 255, 0.36)',
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(255, 255, 255, 0.72)',
+  },
+  tableDateGroupText: {
+    fontSize: 11.5,
+    fontWeight: '800',
     color: colors.electricBlue,
-    fontWeight: '700',
+    letterSpacing: 0.3,
+  },
+  filterDropdownMenu: {
+    position: 'absolute',
+    top: 46,
+    left: 0,
+    minWidth: 230,
+    backgroundColor: 'rgba(255, 255, 255, 0.86)',
+    borderRadius: 20,
+    borderWidth: 1.5,
+    borderColor: 'rgba(255, 255, 255, 0.94)',
+    padding: 6,
+    zIndex: 90,
+    elevation: 10,
+    ...Platform.select({
+      web: {
+        ...residentGlassWeb.glassModal,
+      } as any,
+    }),
+  },
+  filterDropdownMenuMobile: {
+    left: 0,
+    right: 0,
+  },
+  filterDropdownItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 11,
+  },
+  filterDropdownItemActive: {
+    backgroundColor: 'rgba(37, 99, 235, 0.10)',
+  },
+  filterDropdownItemText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.primaryNavy,
+    flex: 1,
+  },
+  filterDropdownItemTextActive: {
+    color: colors.electricBlue,
+    fontWeight: '800',
   },
 
   // Cards View Layout
@@ -2216,11 +3680,11 @@ const styles = StyleSheet.create({
   },
   microCell: {
     width: '48%',
-    backgroundColor: 'rgba(255, 255, 255, 0.65)',
-    borderRadius: 8,
-    padding: 8,
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.9)',
+    backgroundColor: 'rgba(255, 255, 255, 0.48)',
+    borderRadius: 14,
+    padding: 9,
+    borderWidth: 1.2,
+    borderColor: 'rgba(255, 255, 255, 0.85)',
   },
   microLabel: {
     fontSize: 9,
@@ -2341,11 +3805,11 @@ const styles = StyleSheet.create({
   tableHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(241, 245, 249, 0.85)',
+    backgroundColor: 'rgba(226, 240, 255, 0.45)',
     borderBottomWidth: 1,
-    borderBottomColor: 'rgba(226, 232, 240, 0.9)',
+    borderBottomColor: 'rgba(255, 255, 255, 0.80)',
     paddingHorizontal: 16,
-    paddingVertical: 12,
+    paddingVertical: 13,
   },
   thCell: {
     fontSize: 11,
@@ -2359,10 +3823,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 12,
     borderBottomWidth: 1,
-    borderBottomColor: 'rgba(226, 232, 240, 0.5)',
+    borderBottomColor: 'rgba(255, 255, 255, 0.58)',
   },
   tableRowAlt: {
-    backgroundColor: 'rgba(248, 250, 252, 0.4)',
+    backgroundColor: 'rgba(255, 255, 255, 0.24)',
   },
   tbCell: {
     justifyContent: 'center',

@@ -1,18 +1,20 @@
 import React, { useEffect, useState } from 'react';
 import securityApi from '../services/securityApi';
-import { 
-  View, 
-  Text, 
-  StyleSheet, 
-  ScrollView, 
-  SafeAreaView, 
+import {
+  View,
+  Text,
+  StyleSheet,
+  ScrollView,
+  SafeAreaView,
   TouchableOpacity,
   Alert,
-  Image
+  Image,
+  Platform
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
-import { colors } from '../theme/colors';
+import { colors, gradients, residentGlassWeb } from '../theme/colors';
 import { Card } from '../components/Card';
+import { ShimmerKpiGrid } from '../components/ShimmerSkeleton';
 import { 
   ShieldAlert, 
   Users, 
@@ -34,6 +36,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ navigation }) =>
   const [totalEntries, setTotalEntries] = useState(0);
   const [vehiclesCount, setVehiclesCount] = useState(0);
   const [deploymentsCount, setDeploymentsCount] = useState(0);
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let cancelled = false;
@@ -52,13 +55,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ navigation }) =>
         setVehiclesCount(Array.isArray(vehicles) ? vehicles.length : 0);
       } catch {
         // ignore load errors
+      } finally {
+        if (!cancelled) setLoading(false);
       }
     })();
     return () => { cancelled = true; };
   }, []);
 
   return (
-    <SafeAreaView style={styles.container}>
+    <LinearGradient
+      colors={gradients.lightBackground}
+      start={{ x: 0, y: 0 }}
+      end={{ x: 1, y: 1 }}
+      style={{ flex: 1 }}
+    >
+      <View style={styles.ambientGlowTop} pointerEvents="none" />
+      <View style={styles.ambientGlowCenter} pointerEvents="none" />
+      <View style={styles.ambientGlowBottom} pointerEvents="none" />
+      <SafeAreaView style={styles.container}>
       
       {/* Top Header */}
       <View style={styles.topHeader}>
@@ -141,6 +155,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ navigation }) =>
 
         {/* 2x2 Primary KPI Metric Cards */}
         <Text style={styles.sectionTitle}>Facility Health & Access</Text>
+        {loading ? (
+          <ShimmerKpiGrid isDesktop={true} count={4} />
+        ) : (
         <View style={styles.kpiGrid}>
           <Card style={styles.kpiCard}>
             <View style={[styles.kpiIconBox, { backgroundColor: colors.electricBlue + '15' }]}>
@@ -174,6 +191,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ navigation }) =>
             <Text style={styles.kpiLabel}>Barrier Uptime</Text>
           </Card>
         </View>
+        )}
 
         {/* Recent Activity Log */}
         <Text style={styles.sectionTitle}>Live Audit Trail</Text>
@@ -251,24 +269,63 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ navigation }) =>
           </TouchableOpacity>
         )}
       </ScrollView>
-    </SafeAreaView>
+      </SafeAreaView>
+    </LinearGradient>
   );
 };
 
 const styles = StyleSheet.create({
+  ambientGlowTop: {
+    position: 'absolute',
+    top: -60,
+    left: -50,
+    width: 340,
+    height: 340,
+    borderRadius: 170,
+    backgroundColor: 'rgba(96, 165, 250, 0.26)',
+    ...Platform.select({ web: { filter: 'blur(75px)', pointerEvents: 'none' } as any }),
+  },
+  ambientGlowCenter: {
+    position: 'absolute',
+    top: '28%' as any,
+    right: -60,
+    width: 320,
+    height: 320,
+    borderRadius: 160,
+    backgroundColor: 'rgba(56, 189, 248, 0.18)',
+    ...Platform.select({ web: { filter: 'blur(80px)', pointerEvents: 'none' } as any }),
+  },
+  ambientGlowBottom: {
+    position: 'absolute',
+    bottom: 40,
+    left: '25%' as any,
+    width: 300,
+    height: 300,
+    borderRadius: 150,
+    backgroundColor: 'rgba(129, 140, 248, 0.18)',
+    ...Platform.select({ web: { filter: 'blur(75px)', pointerEvents: 'none' } as any }),
+  },
   container: {
     flex: 1,
-    backgroundColor: colors.background,
+    backgroundColor: 'transparent',
   },
   topHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    marginHorizontal: 14,
+    marginTop: 10,
+    marginBottom: 4,
     paddingHorizontal: 16,
     paddingVertical: 12,
-    backgroundColor: '#FFFFFF',
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
+    borderRadius: 24,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.88)',
+    ...Platform.select({
+      web: {
+        ...residentGlassWeb.floatingHeader,
+      } as any,
+    }),
   },
   headerLeft: {
     flexDirection: 'row',
@@ -306,8 +363,10 @@ const styles = StyleSheet.create({
   },
   exitBtn: {
     padding: 8,
-    borderRadius: 10,
-    backgroundColor: colors.background,
+    borderRadius: 14,
+    backgroundColor: 'rgba(255, 255, 255, 0.65)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.90)',
   },
   scrollContent: {
     padding: 16,
