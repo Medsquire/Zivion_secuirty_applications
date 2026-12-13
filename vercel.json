@@ -5,8 +5,23 @@
   "framework": null,
   "rewrites": [
     {
+      "source": "/web-api/:path*",
+      "destination": "http://bpm.runasp.net/:path*"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
+    }
+  ],
+  "headers": [
+    {
+      "source": "/web-api/:path*",
+      "headers": [
+        {
+          "key": "x-vercel-enable-rewrite-caching",
+          "value": "0"
+        }
+      ]
     }
   ]
 }
