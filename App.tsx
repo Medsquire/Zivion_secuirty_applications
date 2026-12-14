@@ -8,6 +8,7 @@ import { AdminDashboard } from './src/screens/AdminDashboard';
 import { SupervisorDashboard } from './src/screens/SupervisorDashboard';
 import { GuardDashboard } from './src/screens/GuardDashboard';
 import { ShimmerBox, ShimmerKpiGrid, ShimmerTableOrCards } from './src/components/ShimmerSkeleton';
+import { GlobalToastOverlay } from './src/components/GlobalToastOverlay';
 import { gradients } from './src/theme/colors';
 import securityApi from './src/services/securityApi';
 
@@ -100,20 +101,23 @@ export default function App() {
   }
 
   return (
-    <NavigationContainer
-      onStateChange={(state) => {
-        const current = state?.routes?.[state.index]?.name as SecurityRouteName | undefined;
-        if (current && VALID_DASHBOARD_ROUTES.includes(current)) {
-          securityApi.setSavedRoute(current);
-        }
-      }}
-    >
-      <Stack.Navigator initialRouteName={initialRoute} screenOptions={{ headerShown: false }}>
-        <Stack.Screen name="Login" component={LoginScreen} />
-        <Stack.Screen name="AdminDashboard" component={AdminDashboard} />
-        <Stack.Screen name="SupervisorDashboard" component={SupervisorDashboard} />
-        <Stack.Screen name="GuardDashboard" component={GuardDashboard} />
-      </Stack.Navigator>
-    </NavigationContainer>
+    <View style={{ flex: 1 }}>
+      <NavigationContainer
+        onStateChange={(state) => {
+          const current = state?.routes?.[state.index]?.name as SecurityRouteName | undefined;
+          if (current && VALID_DASHBOARD_ROUTES.includes(current)) {
+            securityApi.setSavedRoute(current);
+          }
+        }}
+      >
+        <Stack.Navigator initialRouteName={initialRoute} screenOptions={{ headerShown: false }}>
+          <Stack.Screen name="Login" component={LoginScreen} />
+          <Stack.Screen name="AdminDashboard" component={AdminDashboard} />
+          <Stack.Screen name="SupervisorDashboard" component={SupervisorDashboard} />
+          <Stack.Screen name="GuardDashboard" component={GuardDashboard} />
+        </Stack.Navigator>
+      </NavigationContainer>
+      <GlobalToastOverlay />
+    </View>
   );
 }

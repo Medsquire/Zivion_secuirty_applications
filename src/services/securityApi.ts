@@ -150,6 +150,46 @@ async function attemptRefresh(): Promise<string> {
 
 const inFlightGets = new Map<string, Promise<Record<string, unknown>>>();
 
+type Created201Listener = (detail: { message: string; status: number; url: string }) => void;
+const created201Listeners = new Set<Created201Listener>();
+
+export function subscribeCreated201Toast(listener: Created201Listener): () => void {
+  created201Listeners.add(listener);
+  return () => {
+    created201Listeners.delete(listener);
+  };
+}
+
+function deriveCreatedMessage(url: string, payload: Record<string, unknown>): string {
+  const data = (payload?.data && typeof payload.data === 'object' ? payload.data : {}) as Record<string, unknown>;
+  const rawMsg = payload?.message || data?.message || data?.title || '';
+  if (typeof rawMsg === 'string' && rawMsg.trim() && rawMsg.trim().toLowerCase() !== 'success') {
+    return rawMsg.trim();
+  }
+  const cleanPath = String(url || '').split('?')[0].toLowerCase();
+  if (cleanPath.includes('/access-requests')) return 'Visitor entry request created.';
+  if (cleanPath.includes('/gate-pass')) return 'Gate pass created successfully.';
+  if (cleanPath.includes('/ring')) return 'Ring request created.';
+  if (cleanPath.includes('/push')) return 'Push subscription saved.';
+  return 'Created successfully (201).';
+}
+
+function notifyCreated201(res: Response, payload: Record<string, unknown>, url: string): void {
+  if (res?.status !== 201 && Number(payload?.statusCode) !== 201) return;
+  const detail = {
+    message: deriveCreatedMessage(url, payload),
+    status: res?.status || 201,
+    url
+  };
+  created201Listeners.forEach((listener) => {
+    try {
+      listener(detail);
+    } catch {
+      // ignore toast listener error
+    }
+  });
+}
+
 async function restFetch(path: string, options: {
   method?: string;
   body?: unknown;
@@ -203,6 +243,7 @@ async function restFetch(path: string, options: {
       (err as Error & { status?: number }).status = res.status;
       throw err;
     }
+    notifyCreated201(res, payload, url);
     return payload;
   })();
 
@@ -260,6 +301,7 @@ async function webFetch(path: string, options: {
       (err as Error & { status?: number }).status = res.status;
       throw err;
     }
+    notifyCreated201(res, payload, url);
     return payload;
   })();
 
