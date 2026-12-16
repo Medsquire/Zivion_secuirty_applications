@@ -35,6 +35,7 @@ import {
   ShimmerProfileCards,
 } from '../components/ShimmerSkeleton';
 import securityApi, { SecurityDutyState } from '../services/securityApi';
+import { createSecurityGateSocket } from '../services/securitySocket';
 import { 
   Shield, 
   KeyRound, 
@@ -778,25 +779,57 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
     loadGuardVisitorsPage(true, true);
   }, [currentScreen, visitorPage, activeQueue, debouncedSearch]);
 
-  useEffect(() => {
-    if (currentScreen !== 'visitors') return;
-    const pollInterval = setInterval(() => {
-      if (visitorPollInFlightRef.current) return;
-      loadGuardVisitorsPage(false, true);
-    }, 10000);
-    return () => clearInterval(pollInterval);
-  }, [currentScreen, visitorPage, activeQueue, debouncedSearch]);
-
-  // Background check on OTP/Profile screens so Resident gate approvals still ring & push-notify Guard
   const propertiesListRef = useRef(propertiesList);
   propertiesListRef.current = propertiesList;
 
+  const latestGuardSyncRef = useRef({
+    currentScreen,
+    activeQueue,
+    loadGuardVisitorsPage,
+    loadGuardCounts,
+    detectResidentApprovals,
+    mapAccessRequests,
+  });
+  latestGuardSyncRef.current = {
+    currentScreen,
+    activeQueue,
+    loadGuardVisitorsPage,
+    loadGuardCounts,
+    detectResidentApprovals,
+    mapAccessRequests,
+  };
+
+  // Fetch counts once when entering non-visitors views (initial hydration only; no periodic polling)
   useEffect(() => {
     if (currentScreen === 'visitors') return;
-    let cancelled = false;
-    const checkPendingApprovals = async () => {
-      if (visitorPollInFlightRef.current || cancelled) return;
-      visitorPollInFlightRef.current = true;
+    loadGuardCounts();
+  }, [currentScreen]);
+
+  // Real-time Socket.IO listener for Gate Pass decisions & arrivals (replaces 10s polling)
+  useEffect(() => {
+    const socket = createSecurityGateSocket();
+    if (!socket) return undefined;
+
+    let hasConnectedOnce = false;
+    let wasDisconnected = false;
+
+    const handleVisibility = () => {
+      if (Platform.OS === 'web' && typeof document !== 'undefined' && socket.connected) {
+        socket.emit('app:state', {
+          state: document.hidden ? 'background' : 'foreground',
+        });
+      }
+    };
+    if (Platform.OS === 'web' && typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibility);
+    }
+
+    const syncAfterReconnect = async () => {
+      const ctx = latestGuardSyncRef.current;
+      if (ctx.currentScreen === 'visitors') {
+        ctx.loadGuardVisitorsPage(false, true);
+        return;
+      }
       try {
         const res = await securityApi.getAccessRequestsPaged({
           page: '1',
@@ -804,23 +837,96 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
           queue: 'pending',
           search: '',
         });
-        if (cancelled) return;
         const items = Array.isArray(res?.items) ? res.items : [];
-        detectResidentApprovals(mapAccessRequests(items, propertiesListRef.current));
-        loadGuardCounts();
+        ctx.detectResidentApprovals(ctx.mapAccessRequests(items, propertiesListRef.current));
+        ctx.loadGuardCounts();
       } catch {
-        // ignore background check error
-      } finally {
-        visitorPollInFlightRef.current = false;
+        // ignore reconnect recovery error
       }
     };
-    checkPendingApprovals();
-    const timer = setInterval(checkPendingApprovals, 10000);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
+
+    const handleConnect = () => {
+      if (hasConnectedOnce && wasDisconnected) {
+        syncAfterReconnect();
+      }
+      hasConnectedOnce = true;
+      wasDisconnected = false;
     };
-  }, [currentScreen]);
+
+    const handleDisconnect = () => {
+      wasDisconnected = true;
+    };
+
+    const handleGateDecision = (payload: any = {}) => {
+      const ctx = latestGuardSyncRef.current;
+      const reqDoc = payload.request ? { ...payload.request } : null;
+      if (reqDoc && payload.issuedPass && !reqDoc.issuedPassId) {
+        reqDoc.issuedPassId = payload.issuedPass;
+      }
+
+      if (reqDoc) {
+        const mappedList = ctx.mapAccessRequests([reqDoc], propertiesListRef.current);
+        const mapped = mappedList[0];
+        if (mapped) {
+          if (payload.event === 'gatePassApproved') {
+            ctx.detectResidentApprovals([mapped]);
+          } else if (payload.event === 'gatePassRejected') {
+            if (seenApprovedIdsRef.current) {
+              seenApprovedIdsRef.current.delete(mapped.id);
+            }
+            setResidentPassAlert((prev) => (prev?.id === mapped.id ? null : prev));
+            sendSecurityPushNotification({
+              title: `Gate Entry Denied — ${mapped.name}`,
+              body: `Resident denied entry for Flat ${mapped.flat || ''}.`,
+              tag: `guard-rejected-${mapped.id}`,
+              onClick: () => setCurrentScreen('visitors'),
+            });
+          }
+
+          setEntries((prev) => {
+            const exists = prev.some((it) => it.id === mapped.id);
+            if (!exists) return prev;
+            return prev.map((it) => (it.id === mapped.id ? mapped : it));
+          });
+        }
+      }
+
+      ctx.loadGuardCounts();
+      if (ctx.currentScreen === 'visitors') {
+        ctx.loadGuardVisitorsPage(false, false);
+      }
+    };
+
+    const handleGateQueueSync = () => {
+      const ctx = latestGuardSyncRef.current;
+      ctx.loadGuardCounts();
+      if (ctx.currentScreen === 'visitors') {
+        ctx.loadGuardVisitorsPage(false, false);
+      }
+    };
+
+    socket.on('connect', handleConnect);
+    socket.on('disconnect', handleDisconnect);
+    socket.on('gatePassApproved', handleGateDecision);
+    socket.on('gatePassRejected', handleGateDecision);
+    socket.on('securityGatePassCreated', handleGateQueueSync);
+    socket.on('gatePassCheckedIn', handleGateQueueSync);
+    socket.on('gatePassCheckedOut', handleGateQueueSync);
+
+    return () => {
+      if (Platform.OS === 'web' && typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibility);
+      }
+      socket.off('connect', handleConnect);
+      socket.off('disconnect', handleDisconnect);
+      socket.off('gatePassApproved', handleGateDecision);
+      socket.off('gatePassRejected', handleGateDecision);
+      socket.off('securityGatePassCreated', handleGateQueueSync);
+      socket.off('gatePassCheckedIn', handleGateQueueSync);
+      socket.off('gatePassCheckedOut', handleGateQueueSync);
+      socket.disconnect();
+    };
+  }, []);
 
   // ---------------------------------------------------------------------------
   // FIRST SCREEN: OTP STATE & ACTIONS

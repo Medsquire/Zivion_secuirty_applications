@@ -26,6 +26,7 @@ import {
   ShimmerProfileCards,
 } from '../components/ShimmerSkeleton';
 import securityApi from '../services/securityApi';
+import { createSecurityGateSocket } from '../services/securitySocket';
 import {
   initSecurityAudioUnlock,
   playSecurityGateRing,
@@ -748,19 +749,90 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
     }
   };
 
+  const latestSupSyncRef = useRef({
+    loadActivePageData,
+    detectSupervisorPassAlerts,
+    mapUnifiedItemToGatePass,
+  });
+  latestSupSyncRef.current = {
+    loadActivePageData,
+    detectSupervisorPassAlerts,
+    mapUnifiedItemToGatePass,
+  };
+
   useEffect(() => {
     loadActivePageData(true, !countsLoadedRef.current || mobilePage === 'overview');
   }, [mobilePage, currentPage, statusFilter, debouncedSearch, selectedDate, isDesktop]);
 
+  // Real-time Socket.IO listener for Supervisor passes & counts (replaces 10s polling)
   useEffect(() => {
-    if (mobilePage === 'profile') return;
-    const timer = setInterval(() => {
-      if (typeof document === 'undefined' || !document.hidden) {
-        loadActivePageData(false, mobilePage === 'overview');
+    const socket = createSecurityGateSocket();
+    if (!socket) return undefined;
+
+    let hasConnectedOnce = false;
+    let wasDisconnected = false;
+
+    const handleVisibility = () => {
+      if (Platform.OS === 'web' && typeof document !== 'undefined' && socket.connected) {
+        socket.emit('app:state', {
+          state: document.hidden ? 'background' : 'foreground',
+        });
       }
-    }, 10000);
-    return () => clearInterval(timer);
-  }, [mobilePage, currentPage, statusFilter, debouncedSearch, selectedDate, isDesktop]);
+    };
+    if (Platform.OS === 'web' && typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibility);
+    }
+
+    const handleConnect = () => {
+      if (hasConnectedOnce && wasDisconnected) {
+        latestSupSyncRef.current.loadActivePageData(false, true);
+      }
+      hasConnectedOnce = true;
+      wasDisconnected = false;
+    };
+
+    const handleDisconnect = () => {
+      wasDisconnected = true;
+    };
+
+    const handleRealtimeEvent = (payload: any = {}) => {
+      const ctx = latestSupSyncRef.current;
+      if (payload.event === 'gatePassApproved' && (payload.issuedPass || payload.request)) {
+        const mapped = ctx.mapUnifiedItemToGatePass(
+          {
+            kind: payload.issuedPass ? 'pass' : 'request',
+            pass: payload.issuedPass || null,
+            request: payload.request || null,
+          },
+          0
+        );
+        ctx.detectSupervisorPassAlerts([mapped]);
+      }
+      ctx.loadActivePageData(false, true);
+    };
+
+    socket.on('connect', handleConnect);
+    socket.on('disconnect', handleDisconnect);
+    socket.on('gatePassApproved', handleRealtimeEvent);
+    socket.on('gatePassRejected', handleRealtimeEvent);
+    socket.on('securityGatePassCreated', handleRealtimeEvent);
+    socket.on('gatePassCheckedIn', handleRealtimeEvent);
+    socket.on('gatePassCheckedOut', handleRealtimeEvent);
+
+    return () => {
+      if (Platform.OS === 'web' && typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibility);
+      }
+      socket.off('connect', handleConnect);
+      socket.off('disconnect', handleDisconnect);
+      socket.off('gatePassApproved', handleRealtimeEvent);
+      socket.off('gatePassRejected', handleRealtimeEvent);
+      socket.off('securityGatePassCreated', handleRealtimeEvent);
+      socket.off('gatePassCheckedIn', handleRealtimeEvent);
+      socket.off('gatePassCheckedOut', handleRealtimeEvent);
+      socket.disconnect();
+    };
+  }, []);
 
   const handleSupervisorAllowPass = async (passId: string) => {
     setActionBusyId(passId);
