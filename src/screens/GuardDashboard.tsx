@@ -607,11 +607,16 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
       const passStatus = String(issuedPass?.status || '').toUpperCase();
       const checkedOut = Boolean(issuedPass?.checkedOutAt || rawStatus === 'CHECKEDOUT' || a.status === 'CheckedOut');
       const checkedIn = !checkedOut && Boolean(issuedPass?.checkedInAt || passStatus === 'USED' || rawStatus === 'CHECKEDIN' || a.status === 'CheckedIn');
+      const isSecurityArrival =
+        String(a.requestType || '').toUpperCase() === 'SECURITY_ARRIVAL' ||
+        String(a.source?.application || '').toUpperCase() === 'SECURITY';
       const residentApproved = Boolean(
-        a.residentApproved ||
-        a.approval?.status === 'APPROVED' ||
-        rawStatus === 'APPROVED' ||
-        rawStatus === 'ISSUED'
+        isSecurityArrival && (
+          a.residentApproved ||
+          a.approval?.status === 'APPROVED' ||
+          rawStatus === 'APPROVED' ||
+          rawStatus === 'ISSUED'
+        )
       );
       const residentRejected = Boolean(a.approval?.status === 'REJECTED' || rawStatus === 'REJECTED');
       const residentPhoneFromDoc = String(
@@ -1120,6 +1125,10 @@ export const GuardDashboard: React.FC<{ navigation?: any }> = ({ navigation }) =
     setEntries(prev => [newEntry, ...prev]);
     setValidatedPass(null);
     setOtpDigits('');
+    loadGuardCounts();
+    if (currentScreen === 'visitors') {
+      loadGuardVisitorsPage(false, false);
+    }
     setVerificationPopup({
       visible: true,
       status: 'success',

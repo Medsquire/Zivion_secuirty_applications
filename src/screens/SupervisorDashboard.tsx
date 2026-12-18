@@ -227,7 +227,8 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
     const readyToAllow = mapped.filter(
       (gp) =>
         gp.status === 'active' &&
-        (gp.issuedBySource === 'Resident' || gp.issuedBySource === 'RWA' || gp.id.startsWith('GP-'))
+        !gp.id.startsWith('GP-') &&
+        (gp.issuedBySource === 'Resident' || gp.issuedBySource === 'RWA')
     );
     if (seenSupApprovedRef.current === null) {
       seenSupApprovedRef.current = new Set(readyToAllow.map((gp) => gp.id));
@@ -1415,7 +1416,7 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
                           : gp.status === 'rejected' || gp.status === 'expired'
                             ? 'danger'
                             : 'warning';
-                    const canAllow = gp.status === 'active' || gp.status === 'pending';
+                    const canAllow = gp.status === 'pending' || (gp.status === 'active' && !gp.id.startsWith('GP-'));
                     const canMarkOut = gp.status === 'inside';
                     return (
                       <View key={gp.id} style={styles.previewRow}>
@@ -1645,7 +1646,7 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
                       : gp.status === 'rejected' || gp.status === 'expired'
                         ? 'danger'
                         : 'warning';
-                const canAllow = gp.status === 'active' || gp.status === 'pending';
+                const canAllow = gp.status === 'pending' || (gp.status === 'active' && !gp.id.startsWith('GP-'));
                 const canMarkOut = gp.status === 'inside';
                 const showDateHeader = idx === 0 || pagedPasses[idx - 1].dateKey !== gp.dateKey;
                 return (
@@ -1772,7 +1773,7 @@ export const SupervisorDashboard: React.FC<SupervisorDashboardProps> = ({ naviga
                         : gp.status === 'rejected' || gp.status === 'expired'
                           ? 'danger'
                           : 'warning';
-                  const canAllow = gp.status === 'active' || gp.status === 'pending';
+                  const canAllow = gp.status === 'pending' || (gp.status === 'active' && !gp.id.startsWith('GP-'));
                   const canMarkOut = gp.status === 'inside';
                   const showDateHeader = idx === 0 || pagedPasses[idx - 1].dateKey !== gp.dateKey;
                   return (
